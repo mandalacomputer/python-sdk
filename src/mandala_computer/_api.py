@@ -3750,6 +3750,16 @@ def ssh_access_body(enabled: object) -> dict[str, Any]:
     return {"enabled": flag(enabled, "enabled")}
 
 
+def computer_guest_token(computer_id: str) -> str:
+    """A computer's guest-token setting: read with GET, switch with PUT."""
+    return computer_action(computer_id, "guest-token")
+
+
+def guest_token_body(enabled: object) -> dict[str, Any]:
+    """``PUT computers/:id/guest-token``. A real bool: ``"false"`` must not turn tokens on."""
+    return {"enabled": flag(enabled, "enabled")}
+
+
 # --- public URLs ------------------------------------------------------------
 
 

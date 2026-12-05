@@ -67,6 +67,8 @@ __all__ = [
     "ExecStatus",
     "FilePart",
     "GuestDirectory",
+    "GuestTokenSetting",
+    "GuestTokenSettingChange",
     "HostPaused",
     "InputBatchActionResult",
     "InputBatchResult",
@@ -3386,8 +3388,10 @@ class ExecResult:
     #: retained quota is full, and it clears only when objects expire or are
     #: deleted: list them with :meth:`~mandala_computer.Computer.results` and
     #: :meth:`~mandala_computer.Computer.artifacts`) or ``"capacity"`` (shared
-    #: store capacity was full, which clears by itself, so the same command may
-    #: be retained later). ``None`` for any other reason, and whenever
+    #: store capacity was full: it frees as anyone's objects expire, but it is
+    #: shared fairly, so an account holding more than an equal share is refused
+    #: first, and for that account deleting its own objects is what helps).
+    #: ``None`` for any other reason, and whenever
     #: :attr:`retained_output` is. An open set. Keyword-only and out of
     #: equality, as :attr:`retained_output` is.
     retained_output_reason: str | None = field(default=None, kw_only=True, compare=False)
@@ -3559,10 +3563,18 @@ class Webhook:
     #: name a computer you are about to create.
     computers: builtins.list[str]
     #: Whether deliveries are made. Set ``False`` by the platform when an
-    #: endpoint has failed for a day, or when the account moves to a plan
-    #: without webhooks — see :attr:`disabled_reason`. Back to ``True`` by you
+    #: endpoint has failed for a day, when the account moves to a plan
+    #: without webhooks, or when the person or key that created it loses
+    #: access — see :attr:`disabled_reason`. Back to ``True`` by you
     #: with an update, which starts fresh, or, for ``"plan"``, by the platform
     #: when you choose a plan that includes webhooks.
+    #:
+    #: ``True`` is not a promise of delivery while the person who created the
+    #: subscription, or who last turned it back on, is suspended or has lost
+    #: their seat: it is paused rather than disabled, events in that time are
+    #: skipped for good, deliveries already queued are ``"dropped"`` with a
+    #: :attr:`WebhookDelivery.last_error` saying so, and it delivers again on
+    #: its own once that person is restored.
     enabled: bool
     #: Why :attr:`enabled` is false: ``"customer"`` when you disabled it,
     #: ``"failing"`` when the platform did after a day of failures — a delivery
@@ -3572,11 +3584,19 @@ class Webhook:
     #: plan allows, when the account chooses a plan that includes webhooks;
     #: until then ``enabled=True`` is refused (402). ``"creator_removed"`` when
     #: the person behind :attr:`created_by` was removed from the account, left
-    #: it, or was made a viewer, and ``"key_revoked"`` when the API key in
-    #: :attr:`created_by` was revoked as leaked from the dashboard, and
-    #: ``"session_revoked"`` when the dashboard session it was made, retargeted
-    #: or turned back on from was signed out as leaked; none of these three
-    #: comes back on its own, and an owner or member enables it with an update.
+    #: it, or was made a viewer; ``"key_revoked"`` when the API key in
+    #: :attr:`created_by` was revoked as leaked from the dashboard, or was the
+    #: key of a connected (OAuth) app whose grant was revoked because its
+    #: refresh token was used twice; ``"session_revoked"`` when the dashboard
+    #: session it was made, retargeted or turned back on from was signed out
+    #: as leaked; ``"pre_verification"`` when it was made, retargeted or turned
+    #: back on before that person's email was verified, and the first proof of
+    #: the address turned it off; ``"reset_unproven_identity"`` when that person
+    #: reset their password and the reset disconnected a GitHub or Google
+    #: sign-in whose email was never confirmed, since whoever held that sign-in
+    #: could have made it. None of these five comes back on its own: an owner or
+    #: member enables it with an update, which is a deliberate choice to trust
+    #: an endpoint somebody else may have set.
     #: A plain string, not a closed set: the platform may add reasons. ``None``
     #: while enabled.
     disabled_reason: str | None
@@ -3717,7 +3737,9 @@ class WebhookDelivery:
     cursor: str
     #: ``"pending"`` (an attempt is scheduled), ``"in_flight"`` (one is running),
     #: ``"delivered"`` (a 2xx came back), ``"exhausted"`` (eight attempts
-    #: failed) or ``"dropped"`` (the subscription was disabled or deleted first).
+    #: failed) or ``"dropped"`` (the subscription was disabled or deleted
+    #: first, or paused while the person it answers for is suspended — see
+    #: :attr:`Webhook.enabled`).
     state: str
     #: How many times it has been sent. Eight is the last.
     attempts: int
@@ -3934,6 +3956,83 @@ class SshAccess:
             key_count=_num(d.get("key_count")),
             keys_pushed=_num(d.get("keys_pushed")),
             error=_opt_text(d.get("error")),
+            raw=dict(d),
+        )
+
+
+# --- guest identity tokens ----------------------------------------------------
+
+
+def _guest_url(d: Mapping[str, Any], where: str) -> str:
+    value = d.get("token_url")
+    if not isinstance(value, str) or not value:
+        raise MandalaError(f"{where}: token_url is missing or not a string")
+    return str.__str__(value)
+
+
+@dataclass(frozen=True)
+class GuestTokenSetting:
+    """Whether programs on a computer may fetch a guest identity token.
+
+    From :meth:`~mandala_computer.Computer.guest_token_setting`. A guest token
+    lets a program inside the computer call this API as that computer, at no
+    more than the member role, without an API key on its disk. It works for
+    one hour. A program fetches one from :attr:`token_url` with the header
+    ``Mandala-Metadata: true``. On by default.
+
+    Read strictly: an answer whose ``enabled`` is not a boolean raises
+    :class:`~mandala_computer.MandalaError` rather than reading as off, since
+    the setting is what a caller checks after turning it off.
+    """
+
+    #: Whether programs on the computer may fetch a guest token.
+    enabled: bool
+    #: How many unexpired guest tokens the computer holds.
+    active_tokens: int
+    #: Where a program on the computer fetches one, with ``Mandala-Metadata: true``.
+    token_url: str
+    raw: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)
+
+    @classmethod
+    def from_api(
+        cls, d: Mapping[str, Any], where: str = "guest token setting"
+    ) -> GuestTokenSetting:
+        return cls(
+            enabled=_page_flag(d, "enabled", where),
+            active_tokens=_ledger_int(d, "active_tokens", where),
+            token_url=_guest_url(d, where),
+            raw=dict(d),
+        )
+
+
+@dataclass(frozen=True)
+class GuestTokenSettingChange:
+    """The guest-token setting after a change, and how many tokens it revoked.
+
+    From :meth:`~mandala_computer.Computer.set_guest_token_enabled`. Turning
+    the setting off revokes every guest token the computer holds at once: they
+    are refused (401) from their next request.
+    """
+
+    #: Whether programs on the computer may fetch a guest token.
+    enabled: bool
+    #: How many unexpired guest tokens the computer holds.
+    active_tokens: int
+    #: Where a program on the computer fetches one, with ``Mandala-Metadata: true``.
+    token_url: str
+    #: How many tokens turning it off revoked; ``0`` otherwise.
+    revoked: int
+    raw: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)
+
+    @classmethod
+    def from_api(
+        cls, d: Mapping[str, Any], where: str = "guest token setting change"
+    ) -> GuestTokenSettingChange:
+        return cls(
+            enabled=_page_flag(d, "enabled", where),
+            active_tokens=_ledger_int(d, "active_tokens", where),
+            token_url=_guest_url(d, where),
+            revoked=_ledger_int(d, "revoked", where),
             raw=dict(d),
         )
 

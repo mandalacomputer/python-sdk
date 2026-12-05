@@ -139,6 +139,8 @@ from ._models import (
     ExecStatus,
     FilePart,
     GuestDirectory,
+    GuestTokenSetting,
+    GuestTokenSettingChange,
     InputBatchResult,
     InputContext,
     Listing,
@@ -821,6 +823,35 @@ class AsyncComputer(ComputerFields):
         body = _api.ssh_access_body(enabled)
         data = await self._t.json_object("PUT", _api.computer_ssh(self.id), json=body)
         return SshAccess.from_api(data)
+
+    async def guest_token_setting(self) -> GuestTokenSetting:
+        """Whether programs on this computer may fetch a guest identity token.
+
+        See :class:`~mandala_computer.GuestTokenSetting`. Any role may read it.
+        A guest token lets a program inside the computer call this API as this
+        computer, at no more than the member role and reaching only this
+        computer, without an API key on its disk. It works for one hour, and a
+        copy taken off the computer works from anywhere until then. On by
+        default.
+        """
+        path = _api.computer_guest_token(self.id)
+        data = await self._t.json_object("GET", path)
+        return GuestTokenSetting.from_api(data, f"GET {path}")
+
+    async def set_guest_token_enabled(self, enabled: bool) -> GuestTokenSettingChange:
+        """Turn guest identity tokens on or off for this computer.
+
+        Owners only, and not from a guest token. ``False`` stops programs on
+        the computer fetching guest tokens and revokes every one it holds at
+        once: they are refused (401) from their next request, and
+        :attr:`~mandala_computer.GuestTokenSettingChange.revoked` says how many
+        there were. ``True`` lets it fetch them again. ``enabled`` must be a
+        real ``bool``.
+        """
+        body = _api.guest_token_body(enabled)
+        path = _api.computer_guest_token(self.id)
+        data = await self._t.json_object("PUT", path, json=body)
+        return GuestTokenSettingChange.from_api(data, f"PUT {path}")
 
     async def public_urls(self) -> PublicUrls:
         """This computer's public URLs, and whether they can answer here.
@@ -2004,6 +2035,16 @@ class AsyncComputer(ComputerFields):
         Invalid values raise ``ValueError`` before sending a request; the
         platform also rejects waits above 600 seconds before execution.
 
+        ``command`` is at most 65536 bytes (64 KiB) of UTF-8 on a Linux or
+        Windows computer; a longer one is an
+        :class:`~mandala_computer.APIError` (400) naming the limit, answered
+        before a suspended computer is resumed. The guest's shell is handed the
+        command with the names of your ``env`` entries, so very long ``env``
+        names can push a command near the limit over it. On Windows the command
+        runs through ``cmd.exe``, whose own limit of 8191 characters per command
+        line applies first: a longer one passes this check and fails in the
+        guest.
+
         The hosted proxy at ``app.mandala.computer`` can stop waiting earlier:
         after about two minutes without a response it answers 524, raised as
         :class:`~mandala_computer.GatewayTimeoutError`. Increasing ``timeout``
@@ -2096,6 +2137,28 @@ class AsyncComputer(ComputerFields):
         the computer, and only commands this API started can be read back.
         Newer servers also provide :attr:`BackgroundCommand.execution_id` for
         identity-bound :meth:`execution` and :meth:`execution_output` reads.
+
+        A running background command keeps the computer awake for its first
+        hour: the idle sweep leaves it alone and the host does not suspend it
+        to make room for another computer. After that hour a computer held awake
+        only by background commands takes one of the plan's never-suspend slots
+        (the same ones ``idle_suspend_min=0`` uses, counted per host). Past the
+        plan's limit it is treated like any other computer: suspended once
+        nobody has used it for its idle window, or to make room for another
+        computer. The command is not killed, but it makes no progress until the
+        computer resumes.
+        Pin the computer (:meth:`set_idle_suspend` with ``0``, within your plan)
+        for a job that runs longer than an hour.
+
+        ``command`` is at most 65536 bytes (64 KiB) of UTF-8 on a Linux or
+        Windows computer; a longer one is an
+        :class:`~mandala_computer.APIError` (400) naming the limit, answered
+        before a suspended computer is resumed. The guest's shell is handed the
+        command with the names of your ``env`` entries, so very long ``env``
+        names can push a command near the limit over it. On Windows the command
+        runs through ``cmd.exe``, whose own limit of 8191 characters per command
+        line applies first: a longer one passes this check and fails in the
+        guest.
         """
         data = await self._t.json_object(
             "POST",

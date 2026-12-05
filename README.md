@@ -5434,6 +5434,17 @@ it; `remove()` raises `NotFoundError` for any key whose reach is not
 an `SshAccess` (`enabled`, `available`, `pending`, `key_count`, `keys_pushed`,
 `error`). The async client has the same methods.
 
+### Guest identity tokens
+
+A program on a computer can fetch a short-lived token that calls this API as
+that computer (at no more than the member role, for one hour), instead of
+keeping an API key on its disk. Whether it may is a per-computer setting, on by
+default: `c.guest_token_setting()` reads it as a `GuestTokenSetting`
+(`enabled`, `active_tokens`, `token_url`), and `c.set_guest_token_enabled(False)`
+(owners only) turns it off and revokes every token the computer holds at once,
+answering a `GuestTokenSettingChange` whose `revoked` says how many. The async
+client has the same methods.
+
 ## Relationship to the other clients
 
 | | |

@@ -354,7 +354,10 @@ def decode_result_output(
 class RetainedQuota:
     """How full one retained quota is: objects and bytes charged now, out of
     its maximum. Charged includes captures in progress and deleted objects not
-    yet cleaned up, which a listing does not show."""
+    yet cleaned up, which a listing does not show. Every object is charged at
+    least 4 KiB (4096 bytes) against each byte quota, so :attr:`bytes` can be
+    well over the sum of the sizes a listing shows: a hundred empty results
+    are charged 400 KiB."""
 
     objects: int
     bytes: int
@@ -381,7 +384,9 @@ class RetainedResultEntry:
 
     result_id: str
     kind: Literal["background-output", "synchronous-output"]
-    #: Bytes charged for it: its retained stdout, stderr and diagnostic.
+    #: Its exact stored size: its retained stdout, stderr and diagnostic.
+    #: What it is charged against the byte quotas is at least 4 KiB (4096
+    #: bytes), so summing these undercounts :attr:`RetainedQuota.bytes`.
     bytes: int
     #: The workspace it was recorded in. One that differs from the computer's
     #: current workspace was recorded before a move: nobody may read it, and

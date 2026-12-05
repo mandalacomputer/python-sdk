@@ -9,6 +9,43 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+### Added
+
+- `Computer.guest_token_setting()` and `Computer.set_guest_token_enabled(enabled)`
+  (and the `AsyncComputer` mirrors): read whether programs on a computer may
+  fetch a guest identity token, and turn that on or off. They answer
+  `GuestTokenSetting` (`enabled`, `active_tokens`, `token_url`) and
+  `GuestTokenSettingChange`, which adds `revoked`: how many tokens turning it
+  off revoked. Both are read strictly: an answer whose `enabled` is not a
+  boolean raises `MandalaError` rather than reading as off.
+- `Computer.half_removed` (and `AsyncComputer.half_removed`): true when the
+  computer's deletion stopped partway, beside `is_building` and `build_failed`.
+
+### Documentation
+
+- `Webhook.disabled_reason` names `pre_verification` and
+  `reset_unproven_identity`, and `key_revoked` also covers a connected (OAuth)
+  app whose grant was revoked because its refresh token was used twice. None of
+  the five creator-related reasons clears on its own. `Webhook.enabled` and
+  `WebhookDelivery.state` say a subscription is paused, with queued deliveries
+  `dropped`, while the person it answers for is suspended.
+- `webhooks.create()`, `update()` (to a different `url`, or `enabled=True` on
+  a disabled subscription) and `rotate()` raise `PermissionDeniedError`
+  ("Verify your email before ...") until the caller's email is verified.
+- `AgentSchedule.thread_id`: `None` means each fire starts afresh and keeps no
+  thread; a full thread is rolled over to a new one, and the field then names
+  it, so read it back rather than caching the id you passed.
+- `exec()` and `start_exec()` name the 64 KiB command limit (a 400 before any
+  resume) and the 8191-character `cmd.exe` limit on Windows. `start_exec()`
+  says a background command keeps the computer awake only for its first hour;
+  after that it needs a never-suspend slot (`set_idle_suspend(0)`).
+- `RetainedResultEntry.bytes` is the exact stored size, while every retained
+  object is charged at least 4 KiB against the byte quotas (`RetainedQuota`).
+  The `"capacity"` retained-output reason is shared fairly, so it does not
+  always clear by itself for an account holding more than its share.
+- `ssh_keys.add()` names the 8127-character limit on a key's `<type> <base64>`
+  and the 256-character limit on a security key's application string.
+
 ## [0.26.0] - 2026-11-22
 
 ### Added

@@ -16,7 +16,8 @@ ALLOWED = {
     ("GET", "computers/:id/credential-gateway"),
     ("POST", "computers/:id/credential-gateway"),
     ("DELETE", "computers/:id/credential-gateway/:binding"),
-    # Guest identity tokens (OPL-6715); see UNIMPLEMENTED.
+    # Guest identity tokens (OPL-6715): whether programs on a computer may
+    # fetch a short-lived token for it, and the owner's switch.
     ("GET", "computers/:id/guest-token"),
     ("PUT", "computers/:id/guest-token"),
     ("GET", "templates"),
