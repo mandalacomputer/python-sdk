@@ -80,6 +80,13 @@ def test_an_unreadable_setting_is_refused_rather_than_read_as_off(answer: dict[s
         mc.GuestTokenSetting.from_api(answer)
 
 
+@pytest.mark.parametrize("model", [mc.GuestTokenSetting, mc.GuestTokenSettingChange])
+@pytest.mark.parametrize("enabled", ["false", "0", "true", "1", " FALSE ", 0, 1, 0.0, None])
+def test_enabled_must_be_a_json_boolean(model: Any, enabled: Any) -> None:
+    with pytest.raises(mc.MandalaError, match="enabled is missing or not a boolean"):
+        model.from_api({**OFF_CHANGE, "enabled": enabled})
+
+
 def test_a_change_without_its_revoked_count_is_refused() -> None:
     with pytest.raises(mc.MandalaError, match="revoked"):
         mc.GuestTokenSettingChange.from_api({k: v for k, v in OFF_CHANGE.items() if k != "revoked"})

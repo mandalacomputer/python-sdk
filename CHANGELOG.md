@@ -17,7 +17,8 @@ This is the summary you read to decide whether to upgrade.
   `GuestTokenSetting` (`enabled`, `active_tokens`, `token_url`) and
   `GuestTokenSettingChange`, which adds `revoked`: how many tokens turning it
   off revoked. Both are read strictly: an answer whose `enabled` is not a
-  boolean raises `MandalaError` rather than reading as off.
+  JSON boolean (including `"false"`, `"0"`, `0` or `0.0`) raises
+  `MandalaError` rather than reading as off.
 - `Computer.half_removed` (and `AsyncComputer.half_removed`): true when the
   computer's deletion stopped partway, beside `is_building` and `build_failed`.
 

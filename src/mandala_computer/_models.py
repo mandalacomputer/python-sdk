@@ -3998,7 +3998,7 @@ class GuestTokenSetting:
         cls, d: Mapping[str, Any], where: str = "guest token setting"
     ) -> GuestTokenSetting:
         return cls(
-            enabled=_page_flag(d, "enabled", where),
+            enabled=_strict_bool(d, "enabled", where),
             active_tokens=_ledger_int(d, "active_tokens", where),
             token_url=_guest_url(d, where),
             raw=dict(d),
@@ -4029,7 +4029,7 @@ class GuestTokenSettingChange:
         cls, d: Mapping[str, Any], where: str = "guest token setting change"
     ) -> GuestTokenSettingChange:
         return cls(
-            enabled=_page_flag(d, "enabled", where),
+            enabled=_strict_bool(d, "enabled", where),
             active_tokens=_ledger_int(d, "active_tokens", where),
             token_url=_guest_url(d, where),
             revoked=_ledger_int(d, "revoked", where),
@@ -4871,6 +4871,19 @@ class GuestDirectory:
 
 
 # --- passive signals and API activity ---------------------------------------
+
+
+def _strict_bool(d: Mapping[str, Any], key: str, where: str) -> bool:
+    """A JSON boolean and nothing else, or :class:`MandalaError`.
+
+    Stricter than :func:`_page_flag`: ``"false"``, ``"0"``, ``0`` and ``0.0``
+    are refused rather than read as off, for a security setting a caller
+    checks after turning it off.
+    """
+    value = d.get(key)
+    if isinstance(value, bool):
+        return value
+    raise MandalaError(f"{where}: {key} is missing or not a boolean")
 
 
 def _page_flag(d: Mapping[str, Any], key: str, where: str) -> bool:
