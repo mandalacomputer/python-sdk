@@ -79,12 +79,6 @@ UNIMPLEMENTED = {
     # obligation with no user. The TypeScript SDK leaves it out for the same
     # reason, in the same set.
     ("POST", "chat/completions"),
-    # Guest identity tokens (OPL-6715): whether programs on a computer may
-    # fetch a short-lived token for it, and the owner's switch. Not wrapped
-    # yet: a release that does will name it, alongside a helper that fetches
-    # the token from inside the computer.
-    ("GET", "computers/:id/guest-token"),
-    ("PUT", "computers/:id/guest-token"),
 }
 
 # Parameters the SDK does not yet send or deliberately omits.
@@ -1007,6 +1001,13 @@ def api_handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"ok": True})
     if path.endswith("/ssh"):
         return httpx.Response(200, json=SSH_ACCESS)
+    if path.endswith("/guest-token"):
+        setting = {
+            "enabled": not get,
+            "active_tokens": 0,
+            "token_url": "http://10.100.0.1:17842/identity/token",
+        }
+        return httpx.Response(200, json=setting if get else {**setting, "revoked": 0})
     # A computer's public URLs: the listing and a create on the collection, one
     # URL on a change, an ack on a delete.
     if path.endswith("/public-urls"):
@@ -1465,6 +1466,8 @@ def exercise_everything(client: mc.Client) -> None:
     c.ssh_access()
     c.set_ssh_access(True)
     c.set_ssh_access(False)
+    c.guest_token_setting()
+    c.set_guest_token_enabled(True)
     c.public_urls()
     served = c.create_public_url(3000, label="cool-thing", access="private")
     c.update_public_url(served.id, port=8000, access="public")
@@ -1864,6 +1867,8 @@ async def exercise_everything_async(client: mc.AsyncClient) -> None:
     await c.ssh_access()
     await c.set_ssh_access(True)
     await c.set_ssh_access(False)
+    await c.guest_token_setting()
+    await c.set_guest_token_enabled(True)
     await c.public_urls()
     served = await c.create_public_url(3000, label="cool-thing", access="private")
     await c.update_public_url(served.id, port=8000, access="public")

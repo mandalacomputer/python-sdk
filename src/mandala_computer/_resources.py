@@ -1971,7 +1971,12 @@ class Webhooks:
         The endpoint is checked upstream at create — ``https://``, no
         credentials in it, a public address behind the name — and a 400 names
         the rule it broke. The eleventh subscription on an account is a
-        :class:`~mandala_computer.ConflictError` naming the cap.
+        :class:`~mandala_computer.ConflictError` naming the cap. Until your
+        email address is verified this is a
+        :class:`~mandala_computer.PermissionDeniedError` whose message begins
+        ``Verify your email before``, as are an :meth:`update` to a different
+        ``url`` or with ``enabled=True`` on a disabled subscription, and a
+        :meth:`rotate`; verifying the address in the dashboard clears it.
         """
         body = _api.webhook_body(
             create=True,
@@ -2006,6 +2011,12 @@ class Webhooks:
         ``enabled=True`` clears a ``failing`` disable and starts fresh;
         ``enabled=False`` stops deliveries and records that you chose to. A new
         ``url`` is checked exactly as on create.
+
+        Until your email address is verified, a different ``url``, or
+        ``enabled=True`` on a disabled subscription, is a
+        :class:`~mandala_computer.PermissionDeniedError` whose message begins
+        ``Verify your email before``. A change to the description or filters,
+        ``enabled=False``, or the same ``url`` again is not refused.
         """
         body = _api.webhook_body(
             create=False,
@@ -2033,6 +2044,10 @@ class Webhooks:
         moved to the new secret at any point in the window without refusing a
         delivery. Rotating again inside the window replaces the previous secret
         rather than keeping three.
+
+        Until your email address is verified this is a
+        :class:`~mandala_computer.PermissionDeniedError` whose message begins
+        ``Verify your email before``.
         """
         data = self._t.json_object("POST", _api.webhook_action(webhook_id, "rotate"))
         return WebhookCreated.from_api(data)
@@ -2275,7 +2290,10 @@ class SshKeys:
         ``name`` is a label, up to 60 characters; without one the platform uses
         the comment on the line. Accepted: Ed25519, ECDSA, their security-key
         forms, and RSA of at least 3072 bits. Anything else is an
-        :class:`~mandala_computer.APIError` (400) that names the rule.
+        :class:`~mandala_computer.APIError` (400) that names the rule, and so
+        is a key whose ``<type> <base64>`` (the line less its comment) is over
+        8127 characters, or a security key whose application string is over
+        256 characters.
 
         A key already registered — to you or to anybody — is a
         :class:`~mandala_computer.ConflictError`, and so is a ninth key: each

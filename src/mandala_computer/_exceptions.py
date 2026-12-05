@@ -289,7 +289,10 @@ class APIError(MandalaError):
     #: retained quota is full, and it clears only when objects expire or are
     #: deleted: list them with :meth:`~mandala_computer.Computer.results` and
     #: :meth:`~mandala_computer.Computer.artifacts`) or ``"capacity"`` (shared
-    #: store capacity was full, which clears by itself). ``None`` for any other
+    #: store capacity was full: it frees as anyone's objects expire, but it is
+    #: shared fairly, so an account holding more than an equal share is refused
+    #: first, and for that account deleting its own objects is what helps).
+    #: ``None`` for any other
     #: reason, and on every other error. An open set.
     retained_output_reason: str | None = None
 

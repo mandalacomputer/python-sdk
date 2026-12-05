@@ -69,6 +69,14 @@ def test_build_state_reads_off_the_payload() -> None:
     assert not done.build_failed
 
 
+def test_half_removed_reads_off_the_status() -> None:
+    half = {**BUILT, "status": "half-removed"}
+    assert mc.Computer(None, half).half_removed  # type: ignore[arg-type]
+    assert mc.AsyncComputer(None, half).half_removed  # type: ignore[arg-type]
+    for status in ("running", "stopped", "suspended", "building", "build-failed"):
+        assert not mc.Computer(None, {**BUILT, "status": status}).half_removed  # type: ignore[arg-type]
+
+
 def test_an_older_server_that_says_nothing_about_why() -> None:
     """build-failed with no detail must still read as failed, not as fine."""
     c = mc.Computer(None, {**BUILDING, "status": "build-failed", "build": None})  # type: ignore[arg-type]

@@ -83,7 +83,12 @@ class AgentSchedule:
     #: ``sch_`` and twenty-four hex characters.
     id: str
     computer_id: str
-    #: The thread each fire continues, or ``None`` for a new thread each time.
+    #: The thread each fire continues, or ``None`` when each fire starts afresh
+    #: and keeps no thread (its run is still kept and read back by id). A
+    #: thread holds 100 turns and each fire adds two: when this one is full, the
+    #: next fire moves the schedule on to a new thread that carries on from it,
+    #: and this field then names the new one. Read it back from the schedule
+    #: rather than keeping the id you passed.
     thread_id: str | None
     name: str | None
     #: Five fields: minute, hour, day of month, month, day of week.
@@ -260,7 +265,13 @@ class AgentSchedules:
         name: str | None = None,
         paused: bool | None = None,
     ) -> AgentSchedule:
-        """Make a schedule on a computer. ``timezone`` defaults to UTC on the platform."""
+        """Make a schedule on a computer. ``timezone`` defaults to UTC on the platform.
+
+        Without ``thread_id`` each fire starts afresh and keeps no thread. With
+        one, each fire continues it until it is full, and then the schedule
+        moves on to a new thread by itself: see
+        :attr:`~mandala_computer.AgentSchedule.thread_id`.
+        """
         body = _body(
             cron=cron,
             prompt=prompt,
