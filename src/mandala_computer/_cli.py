@@ -5631,6 +5631,8 @@ def main(argv: list[str] | None = None) -> int:
         return int(args.fn(args))
     except _Failure as e:
         if not as_json:
+            if _ERROR_MASK and isinstance(e.code, str):
+                e.code = _redacted(e.code, _ERROR_MASK)
             raise
         _json_failure(_redacted(_error_info(e), _ERROR_MASK))
         return 1

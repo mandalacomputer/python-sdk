@@ -329,3 +329,22 @@ def test_a_key_the_platform_quotes_back_in_a_refusal_is_masked(
     out, err = capsys.readouterr()
     assert "com_test" not in out + err
     assert "[REDACTED]" in err
+
+
+@pytest.mark.parametrize("as_json", [True, False])
+@respx.mock
+def test_a_key_given_as_the_computer_is_masked_in_the_refusal(
+    as_json: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Codex, round 4 on the Python PR: the human refusal was not masked.
+    respx.get(f"{BASE}/computers").mock(return_value=httpx.Response(200, json=COMPUTERS))
+    argv = ["agent", "schedules", "create", "p", "--computer", "com_test", "--cron", "0 9 * * *"]
+    if as_json:
+        assert _cli.main([*argv, "--json"]) == 1
+        err = capsys.readouterr().err
+    else:
+        with pytest.raises(SystemExit) as exit_:
+            _cli.main(argv)
+        err = str(exit_.value.code)
+    assert "com_test" not in err
+    assert "[REDACTED]" in err
