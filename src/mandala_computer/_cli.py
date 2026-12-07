@@ -127,7 +127,7 @@ from typing import TYPE_CHECKING, Any, NoReturn
 
 import httpx
 
-from . import _api, _openssh, _schedules
+from . import _api, _credentials, _openssh, _schedules
 from ._api import _JS_TRIM, looks_windows_guest_path
 from ._client import FILE_SIZE_LIMIT, _retry_after, error_for_status
 from ._computer import Computer
@@ -223,6 +223,30 @@ _MASK: list[str] = []
 
 def _env_keys() -> list[str]:
     return [os.environ.get(name, "") for name in _KEY_VARIABLES]
+
+
+def _saved_keys() -> list[str]:
+    """Every key the credential store holds, or none when it cannot be read.
+
+    Read by :func:`_mask_saved` only when a failure is about to be reported,
+    never for ``--help`` or a command that needs no store, and before the
+    command line is known to name a profile. A store that cannot be read is
+    the command's to report, if it needs one.
+    """
+    try:
+        if not _credentials._supported():
+            return []
+        profiles = _credentials._parse_store(_credentials._read_store())["profiles"]
+    except (CredentialError, OSError, ValueError, KeyError, TypeError):
+        return []
+    return [str(entry["api_key"]) for entry in profiles.values() if entry.get("api_key")]
+
+
+def _mask_saved() -> None:
+    """Add every saved profile's key to :data:`_MASK`, before a failure is
+    reported: a usage error or a refusal raised before any client exists may
+    repeat the key of a profile, as one typed where a value belongs."""
+    _mask(_saved_keys())
 
 
 def _mask(keys: Sequence[str]) -> None:
@@ -880,6 +904,7 @@ class _Parser(argparse.ArgumentParser):
 
     def usage_error(self, message: str) -> NoReturn:
         """Report ``message`` as it is, over the command's whole help."""
+        _mask_saved()
         if _Parser.json_errors:
             _json_failure(
                 {"code": "invalid_arguments", "message": message, "usage": self.format_help()}
@@ -5682,6 +5707,7 @@ def main(argv: list[str] | None = None) -> int:
         # Printed after this returns, past the masked streams: a refusal's
         # message, which may quote the command line or a response.
         if isinstance(e.code, str):
+            _mask_saved()
             e.code = _redacted(e.code, _MASK)
         raise
     finally:
@@ -5735,9 +5761,11 @@ def _main(argv: list[str] | None) -> int:
     except _Failure as e:
         if not as_json:
             raise
+        _mask_saved()
         _json_failure(_error_info(e))
         return 1
     except (MandalaError, ValueError, OSError) as e:
+        _mask_saved()
         if as_json:
             _json_failure(_error_info(e))
         else:

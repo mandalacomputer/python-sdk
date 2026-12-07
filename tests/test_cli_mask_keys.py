@@ -310,3 +310,58 @@ def test_a_line_sent_straight_to_the_terminal_is_masked(
     assert (
         _cli._shown(f"signing with /home/{KEY}/id\x1b") == "signing with /home/[REDACTED]/id\\u001b"
     )
+
+
+def _saved_store(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> str:
+    """A credential store under a fake home and no key in the environment;
+    the default profile's key."""
+    document = json.loads((Path(__file__).parent / "fixtures/credentials-v1.json").read_bytes())[
+        "base_document"
+    ]
+    store = tmp_path / ".mandala"
+    store.mkdir(mode=0o700)
+    (store / "credentials.json").write_text(json.dumps(document))
+    (store / "credentials.json").chmod(0o600)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    for name in ("MANDALA_API_KEY", "MANDALA_MODEL_KEY", "MANDALA_PROFILE"):
+        monkeypatch.delenv(name, raising=False)
+    return str(document["profiles"]["default"]["api_key"])
+
+
+@pytest.mark.parametrize("as_json", [True, False])
+@pytest.mark.parametrize("kind", ["usage", "refusal"])
+def test_a_saved_key_is_masked_before_the_command_line_is_parsed(
+    kind: str,
+    as_json: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    # Codex, round 2: with no key in the environment, the profile's key was
+    # registered only once a client was built, after these had printed.
+    saved = _saved_store(monkeypatch, tmp_path)
+    src = tmp_path / "f"
+    src.write_bytes(b"x")
+    argv = (
+        ["agent", "schedules", "list", "--limit", saved]
+        if kind == "usage"
+        else ["scp", str(src), f"{saved}:"]
+    )
+    with respx.mock(assert_all_called=False) as mock:
+        code, printed = _run([*argv, *(["--json"] if as_json else [])], capsys)
+        assert not mock.calls
+    assert code not in (0, None)
+    assert saved not in printed
+    assert "[REDACTED]" in printed
+
+
+def test_help_works_with_a_store_that_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    (tmp_path / ".mandala").mkdir(mode=0o700)
+    (tmp_path / ".mandala" / "credentials.json").write_text("{not json")
+    (tmp_path / ".mandala" / "credentials.json").chmod(0o600)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    code, printed = _run(["move", "--help"], capsys)
+    assert code == 0
+    assert "usage:" in printed
