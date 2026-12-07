@@ -348,3 +348,17 @@ def test_a_key_given_as_the_computer_is_masked_in_the_refusal(
         err = str(exit_.value.code)
     assert "com_test" not in err
     assert "[REDACTED]" in err
+
+
+@respx.mock
+def test_a_change_by_id_needs_no_fleet_listing() -> None:
+    # Codex, round 5 on the Python PR: a failed listing blocked an id.
+    listing = respx.get(f"{BASE}/computers").mock(return_value=httpx.Response(503))
+    respx.get(f"{BASE}/computers/vm-0123456789ab").mock(
+        return_value=httpx.Response(200, json={**COMPUTERS[0], "id": "vm-0123456789ab"})
+    )
+    put = respx.put(f"{BASE}/computers/vm-0123456789ab/guest-token").mock(
+        return_value=httpx.Response(200, json=OFF_CHANGE)
+    )
+    assert _cli.main(["guest-token", "vm-0123456789ab", "off", "--json"]) == 0
+    assert put.called and not listing.called

@@ -1029,6 +1029,15 @@ def _resolve_to_change(client: Client, target: str) -> Computer:
     it, and the change would land on the wrong computer. An id needs no
     listing to be sure of, so it is still taken.
     """
+    if _COMPUTER_ID.fullmatch(target):
+        # An id needs no listing: a failed one must not block a change to it.
+        found = client.computers.get(target)
+        if found.id != target:
+            _die(
+                lambda s: f"the lookup of {s(target)} answered another computer, {s(found.id)}",
+                "unexpected_computer",
+            )
+        return found
     computers = client.computers.list(allow_partial=True)
     if (
         not computers.is_complete
