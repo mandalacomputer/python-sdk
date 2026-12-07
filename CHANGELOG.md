@@ -9,6 +9,14 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+### Added
+
+- CLI: `mandala-py agent schedules create|list|get|update|pause|resume|delete`
+  over `client.agent_schedules`. `delete` needs `--yes`; `update` sends only
+  the flags given, and `--no-thread` / `--no-name` clear those fields.
+- CLI: `mandala-py guest-token COMPUTER [on|off]` reads or switches a
+  computer's guest token setting; off says how many tokens it revoked.
+
 ## [0.27.0] - 2026-12-05
 
 ### Added

@@ -1996,6 +1996,12 @@ within five minutes of its time is `missed`, never sent late. Each fire is in
 `paused`; `list(computer_id=..., limit=..., before=...)` pages like the runs;
 `delete` stops it for good. `AsyncClient.agent_schedules` is the same, awaited.
 
+From a shell, `mandala-py agent schedules create PROMPT --computer dev --cron
+'0 9 * * MON-FRI'` makes one (with `--timezone`, `--model`, `--max-steps`,
+`--max-cost-usd`, `--thread`, `--name` and `--paused`); `list`, `get`,
+`update` (only the flags given; `--no-thread` and `--no-name` clear those),
+`pause`, `resume` and `delete --yes` do the rest.
+
 #### OpenAI-compatible computer agent
 
 An existing OpenAI client can drive the same computer agent through
@@ -4960,6 +4966,8 @@ mandala-py api-keys list              # and create, revoke; key must be allowed 
 mandala-py workspaces list            # and get, members (a name or id), create, rename, rm --yes
 mandala-py workspaces use research    # a default workspace for this profile; current, use --clear
 mandala-py operations list            # and get ID, wait ID; --computer takes a name or id
+mandala-py agent schedules list       # and create, get, update, pause, resume, delete --yes
+mandala-py guest-token dev off        # or on; omit to show whether guest tokens may be fetched
 mandala-py move dev --ram-mb 65536 --wait   # after a resize answered move_required
 mandala-py move dev --workspace wsp-0123456789ab  # change its workspace
 mandala-py move dev --workspace unassigned      # explicitly leave its workspace
@@ -5443,7 +5451,8 @@ default: `c.guest_token_setting()` reads it as a `GuestTokenSetting`
 (`enabled`, `active_tokens`, `token_url`), and `c.set_guest_token_enabled(False)`
 (owners only) turns it off and revokes every token the computer holds at once,
 answering a `GuestTokenSettingChange` whose `revoked` says how many. The async
-client has the same methods.
+client has the same methods. From a shell, `mandala-py guest-token dev` shows
+the setting and `mandala-py guest-token dev off` (or `on`) switches it.
 
 ## Relationship to the other clients
 

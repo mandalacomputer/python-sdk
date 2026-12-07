@@ -127,7 +127,7 @@ from typing import TYPE_CHECKING, Any, NoReturn
 
 import httpx
 
-from . import _api, _openssh
+from . import _api, _openssh, _schedules
 from ._api import _JS_TRIM, looks_windows_guest_path
 from ._client import FILE_SIZE_LIMIT, _retry_after, error_for_status
 from ._computer import Computer
@@ -173,6 +173,8 @@ from ._models import (
     ApiKey,
     BrowserProxyArgs,
     EgressProxyArgs,
+    GuestTokenSetting,
+    GuestTokenSettingChange,
     Listing,
     Move,
     Operation,
@@ -186,6 +188,7 @@ from ._models import (
     WorkspaceMember,
 )
 from ._resources import OPERATION_WAIT_POLL, OPERATION_WAIT_TIMEOUT, _named_secret
+from ._schedules import AgentSchedule
 
 if TYPE_CHECKING:
     from websockets.sync.client import ClientConnection
@@ -3649,6 +3652,328 @@ def _workspaces_parser(sub: Any) -> None:
 #: passes it everywhere is not refused here.
 _ALREADY_JSON = "accepted for parity; the record is printed as JSON either way"
 
+# --- agent schedules and guest tokens ---------------------------------------
+
+
+def _schedule_state(s: AgentSchedule) -> str:
+    """``active``, or ``paused`` and why, as the listing and a read show it."""
+    if not s.paused:
+        return "active"
+    return f"paused ({s.paused_reason})" if s.paused_reason else "paused"
+
+
+def _schedule_lines(s: AgentSchedule) -> list[str]:
+    """A schedule for a person: what it runs, when, and its latest fires."""
+    lines = [
+        f"{s.id} on {s.computer_id}{f' ({s.name})' if s.name else ''}: {_schedule_state(s)}",
+        f"cron: {s.cron} ({s.timezone})",
+        f"next fire: {s.next_fire_at or '-'}; last fire: {s.last_fire_at or '-'}"
+        + (f" (run {s.last_run_id})" if s.last_run_id else ""),
+        f"model: {s.model}; max steps: {s.max_steps}; max cost: ${s.max_cost_usd}",
+        f"thread: {s.thread_id or 'none (each fire starts afresh)'}",
+        f"prompt: {s.prompt}",
+    ]
+    if s.recent_fires:
+        lines.append("recent fires:")
+        for f in s.recent_fires:
+            run = f" run {f.run_id}" if f.run_id else ""
+            why = f": {f.error}" if f.error else ""
+            lines.append(f"  {f.scheduled_for} {f.outcome}{run}{why}")
+    return [_printable(line) for line in lines]
+
+
+def _print_schedule(args: argparse.Namespace, s: AgentSchedule) -> int:
+    if args.json:
+        _json(dict(s.raw))
+    else:
+        print("\n".join(_schedule_lines(s)))
+    return 0
+
+
+def _schedule_checked(**fields: Any) -> None:
+    """Refuse what the SDK would refuse, before any request: a computer lookup
+    that failed first would hide the real mistake."""
+    unset = _schedules._UNSET
+    try:
+        _schedules._body(
+            **{
+                key: fields.get(key, unset)
+                for key in (
+                    "cron",
+                    "prompt",
+                    "timezone",
+                    "model",
+                    "provider",
+                    "max_steps",
+                    "max_cost_usd",
+                    "thread_id",
+                    "name",
+                    "paused",
+                )
+            }
+        )
+    except ValueError as e:
+        _die(f"agent schedules: {e}", "invalid_arguments")
+
+
+def _cmd_agent_schedules_create(args: argparse.Namespace) -> int:
+    _schedule_checked(
+        **{
+            key: value
+            for key, value in (
+                ("cron", args.cron),
+                ("prompt", args.prompt),
+                ("timezone", args.timezone),
+                ("model", args.model),
+                ("max_steps", args.max_steps),
+                ("max_cost_usd", args.max_cost_usd),
+                ("thread_id", args.thread),
+                ("name", args.name),
+            )
+            if value is not None
+        }
+    )
+    with _client() as client:
+        computer = _resolve(client, args.computer)
+        created = client.agent_schedules.create(
+            computer.id,
+            args.cron,
+            args.prompt,
+            timezone=args.timezone,
+            model=args.model,
+            max_steps=args.max_steps,
+            max_cost_usd=args.max_cost_usd,
+            thread_id=args.thread,
+            name=args.name,
+            paused=True if args.paused else None,
+        )
+    return _print_schedule(args, created)
+
+
+def _cmd_agent_schedules_list(args: argparse.Namespace) -> int:
+    with _client() as client:
+        computer_id = None if args.computer is None else _resolve(client, args.computer).id
+        page = client.agent_schedules.list(
+            computer_id=computer_id, limit=args.limit, before=args.before
+        )
+    if args.json:
+        _json(
+            {
+                "schedules": [dict(s.raw) for s in page.schedules],
+                "has_more": page.has_more,
+                "next_before": page.next_before,
+            }
+        )
+        return 0
+    if page.schedules:
+        print(
+            _table(
+                ["ID", "STATE", "COMPUTER", "CRON", "TIMEZONE", "NEXT FIRE", "NAME", "PROMPT"],
+                [
+                    [
+                        s.id,
+                        _schedule_state(s),
+                        s.computer_id,
+                        s.cron,
+                        s.timezone,
+                        s.next_fire_at or "-",
+                        s.name or "-",
+                        s.prompt if len(s.prompt) <= 60 else s.prompt[:59] + "\u2026",
+                    ]
+                    for s in page.schedules
+                ],
+            )
+        )
+    else:
+        print("no agent schedules on this page", file=sys.stderr)
+    if page.next_before:
+        print(
+            f"{PROG}: more schedules: pass --before {page.next_before} for the next page",
+            file=sys.stderr,
+        )
+    return 0
+
+
+def _cmd_agent_schedules_get(args: argparse.Namespace) -> int:
+    with _client() as client:
+        schedule = client.agent_schedules.get(args.schedule)
+    return _print_schedule(args, schedule)
+
+
+def _cmd_agent_schedules_update(args: argparse.Namespace) -> int:
+    changes: dict[str, Any] = {
+        key: value
+        for key, value in (
+            ("cron", args.cron),
+            ("prompt", args.prompt),
+            ("timezone", args.timezone),
+            ("model", args.model),
+            ("max_steps", args.max_steps),
+            ("max_cost_usd", args.max_cost_usd),
+            ("thread_id", args.thread),
+            ("name", args.name),
+        )
+        if value is not None
+    }
+    if args.no_thread:
+        changes["thread_id"] = None
+    if args.no_name:
+        changes["name"] = None
+    if not changes:
+        _die(
+            "agent schedules update needs something to change: --cron, --prompt, --timezone, "
+            "--model, --max-steps, --max-cost-usd, --thread, --no-thread, --name or --no-name",
+            "invalid_arguments",
+        )
+    _schedule_checked(**changes)
+    with _client() as client:
+        updated = client.agent_schedules.update(args.schedule, **changes)
+    return _print_schedule(args, updated)
+
+
+def _cmd_agent_schedules_pause(args: argparse.Namespace) -> int:
+    with _client() as client:
+        changed = (
+            client.agent_schedules.pause(args.schedule)
+            if args.verb2 == "pause"
+            else client.agent_schedules.resume(args.schedule)
+        )
+    return _print_schedule(args, changed)
+
+
+def _cmd_agent_schedules_delete(args: argparse.Namespace) -> int:
+    if not args.yes:
+        _die(
+            lambda s: (
+                f"deleting schedule {s(args.schedule)} stops it firing for good; runs it already "
+                "started are untouched. Pass --yes to delete it"
+            ),
+            "confirmation_required",
+        )
+    with _client() as client:
+        client.agent_schedules.delete(args.schedule)
+    if args.json:
+        _json({"id": args.schedule, "deleted": True})
+    else:
+        print(f"deleted {_shown(args.schedule)}")
+    return 0
+
+
+def _schedule_fields(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--timezone", help="the IANA time zone the cron is read in (default UTC)")
+    p.add_argument("--model", help="the model each run uses")
+    p.add_argument("--max-steps", type=int, metavar="N", help="the step cap of each run, 1 to 500")
+    p.add_argument(
+        "--max-cost-usd", type=float, metavar="USD", help="the most each run may spend, 0.25 to 20"
+    )
+
+
+def _agent_parser(sub: Any) -> None:
+    agent = sub.add_parser("agent", help="the computer agent's schedules")
+    groups = agent.add_subparsers(dest="verb", required=True)
+    schedules = groups.add_parser(
+        "schedules", help="background agent runs started on a timetable, on the account's credits"
+    )
+    verbs = schedules.add_subparsers(dest="verb2", required=True)
+
+    create = verbs.add_parser("create", help="make a schedule on a computer")
+    create.add_argument("prompt", metavar="PROMPT", help="what each run is asked to do")
+    create.add_argument("--computer", required=True, help="computer name or id")
+    create.add_argument(
+        "--cron",
+        required=True,
+        help="five fields: minute hour day-of-month month day-of-week; at most every 5 minutes",
+    )
+    _schedule_fields(create)
+    create.add_argument(
+        "--thread", metavar="ID", help="a thread of the computer's for every fire to continue"
+    )
+    create.add_argument("--name", help="a label of your choosing")
+    create.add_argument("--paused", action="store_true", help="make it paused")
+    create.add_argument("--json", action="store_true", help="the schedule as JSON")
+    create.set_defaults(fn=_cmd_agent_schedules_create)
+
+    listing = verbs.add_parser("list", help="schedules, newest first, a page at a time")
+    listing.add_argument("--computer", help="only this computer's schedules, by name or id")
+    listing.add_argument("--limit", type=int, help="page size, 1 to 100 (default 20)")
+    listing.add_argument("--before", metavar="ID", help="the next_before of the page before")
+    listing.add_argument("--json", action="store_true", help="the page as JSON")
+    listing.set_defaults(fn=_cmd_agent_schedules_list)
+
+    get = verbs.add_parser("get", help="one schedule: when it next fires, and its 20 latest fires")
+    get.add_argument("schedule", metavar="SCHEDULE")
+    get.add_argument("--json", action="store_true", help="the schedule as JSON")
+    get.set_defaults(fn=_cmd_agent_schedules_get)
+
+    update = verbs.add_parser("update", help="change a schedule's fields; what is not given stays")
+    update.add_argument("schedule", metavar="SCHEDULE")
+    update.add_argument("--cron", help="when to run: five fields")
+    update.add_argument("--prompt", help="what each run is asked to do")
+    _schedule_fields(update)
+    thread = update.add_mutually_exclusive_group()
+    thread.add_argument("--thread", metavar="ID", help="a thread for every fire to continue")
+    thread.add_argument(
+        "--no-thread", action="store_true", help="each fire starts afresh and keeps no thread"
+    )
+    name = update.add_mutually_exclusive_group()
+    name.add_argument("--name", help="a label of your choosing")
+    name.add_argument("--no-name", action="store_true", help="remove its label")
+    update.add_argument("--json", action="store_true", help="the schedule as JSON")
+    update.set_defaults(fn=_cmd_agent_schedules_update)
+
+    for verb, text in (
+        ("pause", "pause a schedule: it does not fire until resumed"),
+        ("resume", "resume a schedule, whatever paused it"),
+    ):
+        switch = verbs.add_parser(verb, help=text)
+        switch.add_argument("schedule", metavar="SCHEDULE")
+        switch.add_argument("--json", action="store_true", help="the schedule as JSON")
+        switch.set_defaults(fn=_cmd_agent_schedules_pause)
+
+    delete = verbs.add_parser("delete", help="delete a schedule; runs it started are untouched")
+    delete.add_argument("schedule", metavar="SCHEDULE")
+    delete.add_argument("--yes", action="store_true", help="confirm the deletion (required)")
+    delete.add_argument("--json", action="store_true", help="the result as JSON")
+    delete.set_defaults(fn=_cmd_agent_schedules_delete)
+
+
+def _cmd_guest_token(args: argparse.Namespace) -> int:
+    with _client() as client:
+        c = _resolve(client, args.target)
+        setting: GuestTokenSetting | GuestTokenSettingChange
+        if args.state is None:
+            setting = c.guest_token_setting()
+            revoked = 0
+        else:
+            change = c.set_guest_token_enabled(args.state == "on")
+            setting, revoked = change, change.revoked
+    if args.json:
+        _json(dict(setting.raw))
+        return 0
+    tail = f"; revoked {revoked} token{'' if revoked == 1 else 's'}" if revoked else ""
+    print(
+        f"{_shown(c.name or c.id)}: guest tokens {'on' if setting.enabled else 'off'} "
+        f"({setting.active_tokens} active{tail})"
+    )
+    print(
+        "fetch from inside the computer: GET "
+        f"{_shown(setting.token_url)} with the header Mandala-Metadata: true"
+    )
+    return 0
+
+
+def _guest_token_parser(sub: Any) -> None:
+    token = sub.add_parser(
+        "guest-token",
+        help="show, or switch, whether programs on a computer may fetch guest tokens",
+    )
+    token.add_argument("target", metavar="computer", help="computer name or id")
+    token.add_argument(
+        "state", nargs="?", choices=("on", "off"), help="omit to show; off revokes every token"
+    )
+    token.add_argument("--json", action="store_true", help="the setting as JSON")
+    token.set_defaults(fn=_cmd_guest_token)
+
 
 def _webhooks_parser(sub: Any) -> None:
     hooks = sub.add_parser("webhooks", help="the account's webhook subscriptions")
@@ -5150,6 +5475,8 @@ def _parser() -> _Parser:
     _operations_parser(sub)
     _moves_parsers(sub)
     _workspaces_parser(sub)
+    _agent_parser(sub)
+    _guest_token_parser(sub)
     return parser
 
 

@@ -1,0 +1,212 @@
+"""``mandala-py agent schedules`` and ``mandala-py guest-token`` (OPL-7054): the
+TS CLI's ``mandala agent schedules`` and ``mandala computers guest-token``,
+over ``client.agent_schedules`` and ``Computer.guest_token_setting()``."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import httpx
+import pytest
+import respx
+
+from mandala_computer import _cli
+
+BASE = "https://api.test/api/v1"
+SCHEDULE_ID = "sch_fedcba9876543210fedcba98"
+ONE = f"{BASE}/agent/schedules/{SCHEDULE_ID}"
+LIST = f"{BASE}/agent/schedules"
+COMPUTERS = [{"id": "vm-1", "name": "dev", "status": "running", "os": "linux"}]
+SCHEDULE: dict[str, Any] = {
+    "id": SCHEDULE_ID,
+    "computer_id": "vm-1",
+    "thread_id": None,
+    "name": "nightly",
+    "cron": "0 9 * * MON-FRI",
+    "timezone": "Europe/London",
+    "prompt": "Check the overnight build",
+    "model": "claude-sonnet-5-5",
+    "max_steps": 30,
+    "max_cost_usd": 1.5,
+    "paused": False,
+    "paused_reason": None,
+    "next_fire_at": "2026-11-24T09:00:00.000Z",
+    "last_fire_at": None,
+    "last_run_id": None,
+    "created_at": "2026-11-20T16:12:00.000Z",
+    "updated_at": "2026-11-20T16:12:00.000Z",
+    "recent_fires": [],
+}
+TOKEN_URL = "http://10.100.0.1:17842/identity/token"
+ON = {"enabled": True, "active_tokens": 2, "token_url": TOKEN_URL}
+OFF_CHANGE = {"enabled": False, "active_tokens": 0, "token_url": TOKEN_URL, "revoked": 2}
+
+
+@pytest.fixture(autouse=True)
+def env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MANDALA_API_KEY", "com_test")
+    monkeypatch.setenv("MANDALA_BASE_URL", BASE)
+
+
+def _computers() -> None:
+    respx.get(f"{BASE}/computers").mock(return_value=httpx.Response(200, json=COMPUTERS))
+    respx.get(f"{BASE}/computers/vm-1").mock(return_value=httpx.Response(200, json=COMPUTERS[0]))
+
+
+@respx.mock
+def test_create_resolves_the_computer_and_sends_the_flags(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _computers()
+    made = respx.post(f"{BASE}/computers/vm-1/agent/schedules").mock(
+        return_value=httpx.Response(201, json=SCHEDULE)
+    )
+    argv = ["agent", "schedules", "create", "Check the overnight build", "--computer", "dev"]
+    argv += ["--cron", "0 9 * * MON-FRI", "--timezone", "Europe/London", "--max-steps", "30"]
+    argv += ["--max-cost-usd", "1.5", "--name", "nightly", "--paused", "--json"]
+    assert _cli.main(argv) == 0
+    assert json.loads(made.calls.last.request.content) == {
+        "cron": "0 9 * * MON-FRI",
+        "prompt": "Check the overnight build",
+        "timezone": "Europe/London",
+        "max_steps": 30,
+        "max_cost_usd": 1.5,
+        "name": "nightly",
+        "paused": True,
+    }
+    assert json.loads(capsys.readouterr().out) == SCHEDULE
+
+
+@pytest.mark.parametrize("bad", [["--max-steps", "0"], ["--cron", " "]])
+def test_create_refuses_a_bad_value_before_any_request(
+    bad: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = ["agent", "schedules", "create", "p", "--computer", "dev", "--cron", "0 9 * * *"]
+    with respx.mock(assert_all_called=False) as mock:
+        assert _cli.main([*argv, *bad, "--json"]) == 1
+        assert not mock.calls
+    assert json.loads(capsys.readouterr().err)["error"]["code"] == "invalid_arguments"
+
+
+def test_create_needs_computer_and_cron() -> None:
+    for argv in (
+        ["agent", "schedules", "create", "p", "--cron", "0 9 * * *"],
+        ["agent", "schedules", "create", "p", "--computer", "dev"],
+    ):
+        with pytest.raises(SystemExit) as exit_:
+            _cli.main(argv)
+        assert exit_.value.code == 2
+
+
+@respx.mock
+def test_list_prints_rows_and_the_next_page(capsys: pytest.CaptureFixture[str]) -> None:
+    _computers()
+    listed = respx.get(LIST).mock(
+        return_value=httpx.Response(200, json={"schedules": [SCHEDULE], "has_more": True})
+    )
+    assert _cli.main(["agent", "schedules", "list", "--computer", "dev", "--limit", "1"]) == 0
+    assert dict(listed.calls.last.request.url.params) == {"computer_id": "vm-1", "limit": "1"}
+    out, err = capsys.readouterr()
+    lines = out.splitlines()
+    assert lines[0].split()[:4] == ["ID", "STATE", "COMPUTER", "CRON"]
+    assert lines[1].split()[:3] == [SCHEDULE_ID, "active", "vm-1"]
+    assert f"--before {SCHEDULE_ID}" in err
+
+
+@respx.mock
+def test_list_json_is_the_page(capsys: pytest.CaptureFixture[str]) -> None:
+    respx.get(LIST).mock(
+        return_value=httpx.Response(200, json={"schedules": [SCHEDULE], "has_more": False})
+    )
+    assert _cli.main(["agent", "schedules", "list", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "schedules": [SCHEDULE],
+        "has_more": False,
+        "next_before": None,
+    }
+
+
+@respx.mock
+def test_get_prints_the_schedule(capsys: pytest.CaptureFixture[str]) -> None:
+    respx.get(ONE).mock(return_value=httpx.Response(200, json=SCHEDULE))
+    assert _cli.main(["agent", "schedules", "get", SCHEDULE_ID]) == 0
+    out = capsys.readouterr().out
+    assert f"{SCHEDULE_ID} on vm-1 (nightly): active" in out
+    assert "cron: 0 9 * * MON-FRI (Europe/London)" in out
+    assert "thread: none (each fire starts afresh)" in out
+
+
+@respx.mock
+def test_update_sends_only_what_is_given_and_clears_on_request() -> None:
+    patch = respx.patch(ONE).mock(return_value=httpx.Response(200, json=SCHEDULE))
+    argv = ["agent", "schedules", "update", SCHEDULE_ID, "--cron", "30 8 * * *"]
+    assert _cli.main([*argv, "--no-thread", "--no-name", "--json"]) == 0
+    assert json.loads(patch.calls.last.request.content) == {
+        "cron": "30 8 * * *",
+        "thread_id": None,
+        "name": None,
+    }
+
+
+def test_update_with_nothing_to_change_is_refused(capsys: pytest.CaptureFixture[str]) -> None:
+    with respx.mock(assert_all_called=False) as mock:
+        assert _cli.main(["agent", "schedules", "update", SCHEDULE_ID, "--json"]) == 1
+        assert not mock.calls
+    assert json.loads(capsys.readouterr().err)["error"]["code"] == "invalid_arguments"
+
+
+def test_update_refuses_a_value_and_its_clearing_flag() -> None:
+    with pytest.raises(SystemExit) as exit_:
+        _cli.main(["agent", "schedules", "update", SCHEDULE_ID, "--name", "x", "--no-name"])
+    assert exit_.value.code == 2
+
+
+@pytest.mark.parametrize(("verb", "paused"), [("pause", True), ("resume", False)])
+@respx.mock
+def test_pause_and_resume_change_paused_alone(verb: str, paused: bool) -> None:
+    patch = respx.patch(ONE).mock(return_value=httpx.Response(200, json=SCHEDULE))
+    assert _cli.main(["agent", "schedules", verb, SCHEDULE_ID, "--json"]) == 0
+    assert json.loads(patch.calls.last.request.content) == {"paused": paused}
+
+
+def test_delete_needs_yes(capsys: pytest.CaptureFixture[str]) -> None:
+    with respx.mock(assert_all_called=False) as mock:
+        assert _cli.main(["agent", "schedules", "delete", SCHEDULE_ID, "--json"]) == 1
+        assert not mock.calls
+    assert json.loads(capsys.readouterr().err)["error"]["code"] == "confirmation_required"
+
+
+@respx.mock
+def test_delete_with_yes(capsys: pytest.CaptureFixture[str]) -> None:
+    gone = respx.delete(ONE).mock(return_value=httpx.Response(200, json={"ok": True}))
+    assert _cli.main(["agent", "schedules", "delete", SCHEDULE_ID, "--yes", "--json"]) == 0
+    assert gone.called
+    assert json.loads(capsys.readouterr().out) == {"id": SCHEDULE_ID, "deleted": True}
+
+
+@respx.mock
+def test_guest_token_reads_the_setting(capsys: pytest.CaptureFixture[str]) -> None:
+    _computers()
+    respx.get(f"{BASE}/computers/vm-1/guest-token").mock(return_value=httpx.Response(200, json=ON))
+    assert _cli.main(["guest-token", "dev", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == ON
+
+
+@respx.mock
+def test_guest_token_off_says_how_many_it_revoked(capsys: pytest.CaptureFixture[str]) -> None:
+    _computers()
+    put = respx.put(f"{BASE}/computers/vm-1/guest-token").mock(
+        return_value=httpx.Response(200, json=OFF_CHANGE)
+    )
+    assert _cli.main(["guest-token", "dev", "off"]) == 0
+    assert json.loads(put.calls.last.request.content) == {"enabled": False}
+    out = capsys.readouterr().out
+    assert "dev: guest tokens off (0 active; revoked 2 tokens)" in out
+    assert TOKEN_URL in out
+
+
+def test_guest_token_refuses_another_state() -> None:
+    with pytest.raises(SystemExit) as exit_:
+        _cli.main(["guest-token", "dev", "maybe"])
+    assert exit_.value.code == 2
