@@ -250,8 +250,9 @@ def _mask_saved() -> None:
 
 
 def _mask(keys: Sequence[str]) -> None:
-    """Add *keys*, each as given and trimmed, to :data:`_MASK`."""
-    found = {k for key in (*_MASK, *keys) for k in (key, key.strip()) if k}
+    """Add *keys*, each as given and trimmed as the credential resolver trims
+    it (a byte order mark included), to :data:`_MASK`."""
+    found = {k for key in (*_MASK, *keys) for k in (key, key.strip(), _credentials._trim(key)) if k}
     _MASK[:] = sorted(found, key=len, reverse=True)
 
 
@@ -1050,8 +1051,10 @@ def _client(profile: str | None = None) -> Client:
     from mandala_computer import Client
 
     client = Client() if profile is None else Client(profile=profile)
-    # Before any request: a refusal or a response may repeat the key it sends.
+    # Before any request: a refusal or a response may repeat the key it sends,
+    # or another the store holds.
     _mask(_keys_in_use(client))
+    _mask_saved()
     return client
 
 
@@ -2933,6 +2936,8 @@ def _cmd_api_keys_revoke(args: argparse.Namespace) -> int:
 def _cmd_logout(args: argparse.Namespace) -> int:
     from ._credentials import CredentialError, remove_profile
 
+    # Before the store loses it: what logout prints names the profile.
+    _mask_saved()
     removed = remove_profile(args.profile)
     # Nothing saved at all: the store names a default whenever it holds a
     # profile, so a missing one here means there is nothing to be wrong about.
@@ -3555,11 +3560,10 @@ def _defaults_or_refuse() -> dict[str, WorkspaceDefault]:
 
 
 def _saved_profile(profile: str | None) -> tuple[str, dict[str, Any]]:
-    """:func:`saved_profile`, its key registered for masking before anything
+    """:func:`saved_profile`, every saved key registered for masking before anything
     from the profile (a workspace's name) is printed (OPL-7062)."""
     name, entry = saved_profile(profile)
-    if isinstance(entry.get("api_key"), str):
-        _mask([entry["api_key"]])
+    _mask_saved()
     return name, entry
 
 

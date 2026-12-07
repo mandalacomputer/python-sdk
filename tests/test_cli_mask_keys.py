@@ -365,3 +365,64 @@ def test_help_works_with_a_store_that_cannot_be_read(
     code, printed = _run(["move", "--help"], capsys)
     assert code == 0
     assert "usage:" in printed
+
+
+@pytest.mark.parametrize("as_json", [True, False])
+def test_a_key_the_resolver_trims_a_byte_order_mark_from_is_masked(
+    as_json: bool, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Codex, round 3: the resolver strips U+FEFF as well as whitespace.
+    monkeypatch.setenv("MANDALA_API_KEY", f"﻿{KEY}")
+    with respx.mock(assert_all_called=False) as mock:
+        code, printed = _run(["guest-token", "dev", KEY, *(["--json"] if as_json else [])], capsys)
+        assert not mock.calls
+    assert code == 2
+    assert KEY not in printed
+
+
+@pytest.mark.parametrize("as_json", [True, False])
+def test_logout_masks_a_profile_named_after_its_key(
+    as_json: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    # Codex, round 3: the profile is gone from the store by the time logout
+    # prints its name.
+    document = json.loads((Path(__file__).parent / "fixtures/credentials-v1.json").read_bytes())[
+        "base_document"
+    ]
+    saved = "com_public_fixture_named_profile_88888888"
+    document["profiles"] = {saved: {**document["profiles"]["default"], "api_key": saved}}
+    document["default_profile"] = saved
+    store = tmp_path / ".mandala"
+    store.mkdir(mode=0o700)
+    (store / "credentials.json").write_text(json.dumps(document))
+    (store / "credentials.json").chmod(0o600)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    for name in ("MANDALA_API_KEY", "MANDALA_MODEL_KEY", "MANDALA_PROFILE"):
+        monkeypatch.delenv(name, raising=False)
+    code, printed = _run(["logout", "--profile", saved, *(["--json"] if as_json else [])], capsys)
+    assert code == 0
+    assert saved not in printed
+
+
+@pytest.mark.parametrize("as_json", [True, False])
+@respx.mock
+def test_another_saved_profiles_key_is_masked_in_success_output(
+    as_json: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    # Codex, round 3: the environment's key is in use; the store holds others.
+    other = _saved_store(monkeypatch, tmp_path)
+    monkeypatch.setenv("MANDALA_API_KEY", KEY)
+    respx.get(f"{BASE}/computers/{ID}").mock(return_value=httpx.Response(200, json=DEV))
+    respx.put(f"{BASE}/computers/{ID}/workspace").mock(
+        return_value=httpx.Response(200, json={"computer": {**DEV, "name": other}})
+    )
+    argv = ["move", ID, "--workspace", "unassigned", *(["--json"] if as_json else [])]
+    code, printed = _run(argv, capsys)
+    assert code == 0
+    assert other not in printed
