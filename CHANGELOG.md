@@ -17,7 +17,8 @@ This is the summary you read to decide whether to upgrade.
   request, the platform's error text, and values from responses such as a
   computer's name. Before, only some commands masked, and only their errors.
 - CLI: `ssh-access COMPUTER on|off`, `move`, an `scp` upload, `ssh --setup`,
-  and `browser-proxy` / `egress-proxy` `set` and `clear` refuse to match a
+  `terminal`, `ssh COMPUTER`, and `browser-proxy` / `egress-proxy` `set` and
+  `clear` refuse to match a
   computer by name when the fleet listing is incomplete (`incomplete_listing`),
   as `agent schedules create` and `guest-token on|off` already did; pass the
   computer's id. Reads still match names in an incomplete listing.

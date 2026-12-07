@@ -1077,8 +1077,11 @@ def _resolve(client: Client, target: str, computers: Listing[Computer] | None = 
     after it (OPL-5980).
     """
     # Resolution is not a fleet-wide consistency decision. One unreachable
-    # hypervisor must not block terminal/scp to a computer on a healthy one, and the
-    # partial response still carries cached id-only rows for unavailable hosts.
+    # hypervisor must not block a read (a status, an scp download) of a computer
+    # on a healthy one, and the partial response still carries cached id-only
+    # rows for unavailable hosts. A command that changes a computer or runs
+    # commands on it (terminal, ssh) uses _resolve_to_change instead, which
+    # matches a name only in a complete listing; an id still goes ahead.
     if computers is None:
         computers = client.computers.list(allow_partial=True)
     for c in computers:
@@ -1174,7 +1177,8 @@ def _cmd_terminal(args: argparse.Namespace) -> int:
     if LOCAL_WINDOWS:
         _die("interactive terminal requires a Unix-like local terminal")
     with _client() as client:
-        c = _resolve(client, args.target).refresh()
+        # A shell runs commands: by name, only on a complete listing.
+        c = _resolve_to_change(client, args.target).refresh()
         no_channel = c.vnc is None and c.os != "windows" and c.status in ("running", "suspended")
         if no_channel and c._key_expires():
             _die(lambda s: _api.expiring_key_no_connection(s(c.id)), "permission_denied")
@@ -4464,7 +4468,8 @@ def _ssh_connect(target: str, extra: list[str]) -> int:
     gw = _openssh.gateway()
     quoted = shlex.quote(target)
     with _client() as client:
-        c = _resolve(client, target)
+        # A session runs commands: by name, only on a complete listing.
+        c = _resolve_to_change(client, target)
         computer_id = _ssh_id(c)
         label = c.name or c.id
         access = c.ssh_access()

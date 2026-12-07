@@ -444,3 +444,22 @@ def test_a_key_argparse_quotes_with_escapes_is_masked(
     assert odd not in printed
     assert "com_a\\\\b" not in printed
     assert "[REDACTED]" in printed
+
+
+@pytest.mark.parametrize("argv", [["terminal", "dev"], ["ssh", "dev"], ["ssh", "dev", "uptime"]])
+def test_a_session_by_name_is_refused_on_an_incomplete_listing(
+    argv: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A shell or an ssh session runs commands, so it is a change: the one "dev"
+    # an outage left visible may not be the one meant.
+    monkeypatch.setattr(_cli, "_ssh_binary", lambda: "/usr/bin/ssh")
+    with respx.mock(assert_all_called=False) as mock:
+        mock.get(f"{BASE}/computers").mock(
+            return_value=httpx.Response(200, json=[DEV], headers={"X-GC-Incomplete": "1"})
+        )
+        mock.get(f"{BASE}/computers/{ID}").mock(return_value=httpx.Response(200, json=DEV))
+        code, _ = _run(argv, capsys)
+        assert [c.request.url.path for c in mock.calls] == ["/api/v1/computers"]
+    assert isinstance(code, str)
+    assert "the fleet listing is incomplete" in code
+    assert "pass the computer's id" in code
