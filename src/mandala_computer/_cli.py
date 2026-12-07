@@ -119,7 +119,7 @@ import threading
 import time
 import urllib.parse
 from collections import Counter
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
 from types import FrameType
@@ -127,7 +127,7 @@ from typing import TYPE_CHECKING, Any, NoReturn
 
 import httpx
 
-from . import _api, _openssh, _schedules
+from . import _api, _credentials, _openssh, _schedules
 from ._api import _JS_TRIM, looks_windows_guest_path
 from ._client import FILE_SIZE_LIMIT, _retry_after, error_for_status
 from ._computer import Computer
@@ -211,6 +211,102 @@ _MAX_FRAME = 1 << 22
 LOCAL_WINDOWS = os.name == "nt"
 
 
+#: The environment variables whose values are credentials: masked in
+#: everything this CLI prints, as ``mandala`` masks them.
+_KEY_VARIABLES = ("MANDALA_API_KEY", "MANDALA_MODEL_KEY")
+
+#: The keys :func:`main` masks in everything it prints, longest first: those
+#: the environment holds, registered before the command line is parsed, and
+#: the key a command sends, registered when its client is built (OPL-7062).
+_MASK: list[str] = []
+
+
+def _env_keys() -> list[str]:
+    return [os.environ.get(name, "") for name in _KEY_VARIABLES]
+
+
+def _saved_keys() -> list[str]:
+    """Every key the credential store holds, or none when it cannot be read.
+
+    Read by :func:`_mask_saved` only when a failure is about to be reported,
+    never for ``--help`` or a command that needs no store, and before the
+    command line is known to name a profile. A store that cannot be read is
+    the command's to report, if it needs one.
+    """
+    try:
+        if not _credentials._supported():
+            return []
+        profiles = _credentials._parse_store(_credentials._read_store())["profiles"]
+    except (CredentialError, OSError, ValueError, KeyError, TypeError):
+        return []
+    return [str(entry["api_key"]) for entry in profiles.values() if entry.get("api_key")]
+
+
+def _mask_saved() -> None:
+    """Add every saved profile's key to :data:`_MASK`, before a failure is
+    reported: a usage error or a refusal raised before any client exists may
+    repeat the key of a profile, as one typed where a value belongs."""
+    _mask(_saved_keys())
+
+
+def _mask(keys: Sequence[str]) -> None:
+    """Add *keys*, each as given, trimmed as the credential resolver trims
+    it (a byte order mark included), and as ``repr`` spells it (argparse
+    quotes a value it refuses that way), to :data:`_MASK`."""
+    forms = {k for key in keys for k in (key, key.strip(), _credentials._trim(key)) if k}
+    found = {*_MASK, *forms, *(repr(k)[1:-1] for k in forms)}
+    _MASK[:] = sorted(found, key=len, reverse=True)
+
+
+def _redacted(value: Any, keys: Sequence[str]) -> Any:
+    """``value`` with every key in *keys* masked, in each string it holds,
+    a mapping's keys included."""
+    if isinstance(value, str):
+        for key in keys:
+            value = value.replace(key, "[REDACTED]")
+        return value
+    if isinstance(value, Mapping):
+        return {_redacted(k, keys): _redacted(v, keys) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redacted(v, keys) for v in value]
+    return value
+
+
+class _Masked:
+    """A text stream that masks :data:`_MASK` in everything written to it.
+
+    :func:`main` puts one over stdout and stderr, so no line this CLI prints —
+    a usage error, a refusal, the platform's error text, or a name in a
+    response — can repeat a key (OPL-7062). Everything else, the file
+    descriptor and the binary buffer included, is the stream's own.
+    """
+
+    def __init__(self, stream: Any) -> None:
+        self._stream = stream
+
+    def write(self, text: str) -> int:
+        self._stream.write(_redacted(text, _MASK) if _MASK and isinstance(text, str) else text)
+        return len(text)
+
+    def writelines(self, lines: Iterable[str]) -> None:
+        for line in lines:
+            self.write(line)
+
+    @property
+    def unmasked(self) -> Any:
+        """The stream beneath, for a JSON document masked before it was
+        encoded: masked again as text, a short key could match a number."""
+        return self._stream
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._stream, name)
+
+
+def _unmasked(stream: Any) -> Any:
+    """*stream* without the :class:`_Masked` over it, if it has one."""
+    return stream.unmasked if isinstance(stream, _Masked) else stream
+
+
 class _Failure(SystemExit):
     """A refusal of this CLI's own, carrying the ``error.code`` word ``--json`` reports.
 
@@ -243,8 +339,10 @@ _Spell = Callable[[object], str]
 
 
 def _shown(value: object) -> str:
-    """``value`` as a terminal line quotes it: escaped with :func:`_printable`."""
-    return _printable(str(value))
+    """``value`` as a terminal line quotes it: the keys in :data:`_MASK`
+    masked, then escaped with :func:`_printable`. Masked here as well as over
+    the streams: some lines go straight to the terminal (OPL-7062)."""
+    return _printable(_redacted(str(value), _MASK))
 
 
 def _die(
@@ -516,7 +614,7 @@ def _json_failure(info: dict[str, Any]) -> None:
     itself, with no envelope around it, so a failure leaves stdout empty and
     nothing a script reads there can be mistaken for an answer.
     """
-    print(json.dumps({"error": info}, sort_keys=True), file=sys.stderr)
+    print(json.dumps({"error": _redacted(info, _MASK)}, sort_keys=True), file=_unmasked(sys.stderr))
 
 
 #: What an option name looks like: ``-x`` or ``--some-name``.
@@ -809,6 +907,7 @@ class _Parser(argparse.ArgumentParser):
 
     def usage_error(self, message: str) -> NoReturn:
         """Report ``message`` as it is, over the command's whole help."""
+        _mask_saved()
         if _Parser.json_errors:
             _json_failure(
                 {"code": "invalid_arguments", "message": message, "usage": self.format_help()}
@@ -953,7 +1052,12 @@ def _client(profile: str | None = None) -> Client:
     # so the cycle stays one-way.
     from mandala_computer import Client
 
-    return Client() if profile is None else Client(profile=profile)
+    client = Client() if profile is None else Client(profile=profile)
+    # Before any request: a refusal or a response may repeat the key it sends,
+    # or another the store holds.
+    _mask(_keys_in_use(client))
+    _mask_saved()
+    return client
 
 
 #: The platform's computer id: ``vm-`` and twelve lowercase hex digits.
@@ -973,8 +1077,11 @@ def _resolve(client: Client, target: str, computers: Listing[Computer] | None = 
     after it (OPL-5980).
     """
     # Resolution is not a fleet-wide consistency decision. One unreachable
-    # hypervisor must not block terminal/scp to a computer on a healthy one, and the
-    # partial response still carries cached id-only rows for unavailable hosts.
+    # hypervisor must not block a read (a status, an scp download) of a computer
+    # on a healthy one, and the partial response still carries cached id-only
+    # rows for unavailable hosts. A command that changes a computer or runs
+    # commands on it (terminal, ssh) uses _resolve_to_change instead, which
+    # matches a name only in a complete listing; an id still goes ahead.
     if computers is None:
         computers = client.computers.list(allow_partial=True)
     for c in computers:
@@ -1070,7 +1177,8 @@ def _cmd_terminal(args: argparse.Namespace) -> int:
     if LOCAL_WINDOWS:
         _die("interactive terminal requires a Unix-like local terminal")
     with _client() as client:
-        c = _resolve(client, args.target).refresh()
+        # A shell runs commands: by name, only on a complete listing.
+        c = _resolve_to_change(client, args.target).refresh()
         no_channel = c.vnc is None and c.os != "windows" and c.status in ("running", "suspended")
         if no_channel and c._key_expires():
             _die(lambda s: _api.expiring_key_no_connection(s(c.id)), "permission_denied")
@@ -1763,7 +1871,7 @@ def _cmd_scp(args: argparse.Namespace) -> int:
                 _die(f"{args.src} exceeds the 64 MiB file-transfer limit", "too_large")
         cleanup_upload_id: str | None = None
         with _client() as client:
-            computer = _resolve(client, target)
+            computer = _resolve_to_change(client, target)
             if resumable and (computer.os == "windows" or looks_windows_guest_path(remote_path)):
                 _die(
                     f"{args.src} exceeds the 64 MiB file-transfer limit; larger uploads "
@@ -1941,7 +2049,10 @@ def _table(header: Sequence[str], rows: Sequence[Sequence[str]]) -> str:
 
 
 def _json(value: Any) -> None:
-    print(json.dumps(value, indent=2, sort_keys=True))
+    # Masked before it is encoded, each string as a whole, and then written
+    # past the mask over stdout: an escape JSON writes inside a string would
+    # hide a key from it, and a short key could match a number.
+    print(json.dumps(_redacted(value, _MASK), indent=2, sort_keys=True), file=_unmasked(sys.stdout))
 
 
 def _webhook_rows(hooks: Sequence[Webhook]) -> str:
@@ -2831,6 +2942,8 @@ def _cmd_api_keys_revoke(args: argparse.Namespace) -> int:
 def _cmd_logout(args: argparse.Namespace) -> int:
     from ._credentials import CredentialError, remove_profile
 
+    # Before the store loses it: what logout prints names the profile.
+    _mask_saved()
     removed = remove_profile(args.profile)
     # Nothing saved at all: the store names a default whenever it holds a
     # profile, so a missing one here means there is nothing to be wrong about.
@@ -3176,7 +3289,7 @@ def _cmd_move(args: argparse.Namespace) -> int:
         destination = None if args.workspace == "unassigned" else args.workspace
         _api.workspace_move_body(destination)
         with _client() as client:
-            c = _resolve(client, args.target)
+            c = _resolve_to_change(client, args.target)
             c.move_to_workspace(destination)
         if args.json:
             _json(_computer_record(c))
@@ -3190,7 +3303,7 @@ def _cmd_move(args: argparse.Namespace) -> int:
     timeout = _milliseconds("timeout-ms", args.timeout_ms, 900.0)
     poll = _milliseconds("poll-ms", args.poll_ms, 3.0)
     with _client() as client:
-        c = _resolve(client, args.target)
+        c = _resolve_to_change(client, args.target)
         move = c.relocate(
             ram_mb=args.ram_mb, cpu=args.cpu, disk_gb=args.disk_gb, idempotency_key=key
         )
@@ -3452,6 +3565,17 @@ def _defaults_or_refuse() -> dict[str, WorkspaceDefault]:
         )
 
 
+def _saved_profile(profile: str | None) -> tuple[str, dict[str, Any]]:
+    """:func:`saved_profile`, every saved key registered for masking before anything
+    from the profile (a workspace's name) is printed (OPL-7062)."""
+    name, entry = saved_profile(profile)
+    # This profile's key from the read shown, and then every other saved key.
+    if isinstance(entry.get("api_key"), str):
+        _mask([entry["api_key"]])
+    _mask_saved()
+    return name, entry
+
+
 def _scope(args: argparse.Namespace, *, mutating: bool = True) -> str | None:
     """``secrets`` and ``api-keys create``: ``--workspace``, else the saved
     profile's default from ``workspaces use`` — when the key is account-wide and
@@ -3463,7 +3587,7 @@ def _scope(args: argparse.Namespace, *, mutating: bool = True) -> str | None:
         return str(args.workspace)
     if _environment_key():
         return None
-    name, entry = saved_profile(None)
+    name, entry = _saved_profile(None)
     if entry["scope"]["type"] != "account":
         return None
     quiet = bool(getattr(args, "json", False))
@@ -3501,7 +3625,7 @@ def _cmd_workspaces_use(args: argparse.Namespace) -> int:
             "so there is no profile to save it in.",
             "no_saved_profile",
         )
-    name, entry = saved_profile(args.profile)
+    name, entry = _saved_profile(args.profile)
     if args.clear:
         removed = remove_workspace_default(name)
         if args.json:
@@ -3565,7 +3689,7 @@ def _cmd_workspaces_current(args: argparse.Namespace) -> int:
                 f"key's own scope (`{PROG} whoami` shows it)."
             )
         return 0
-    name, entry = saved_profile(args.profile)
+    name, entry = _saved_profile(args.profile)
     scope = entry["scope"]
     if scope["type"] == "workspace":
         own_id, own_name = str(scope["workspace_id"]), str(scope["workspace_name"])
@@ -3692,37 +3816,18 @@ _ALREADY_JSON = "accepted for parity; the record is printed as JSON either way"
 #: The shortest start of a key masked where a text ends: a shorter one is no secret.
 _CUT_KEY_MIN = 4
 
-#: Keys :func:`main` masks in a failure it reports: set before its first
-#: request by a command whose answers or errors may echo what it sent (a
-#: schedule's cron or prompt, which the platform quotes back when it refuses).
-_ERROR_MASK: list[str] = []
-
 
 def _mask_errors(client: Client) -> list[str]:
-    """The keys in use, registered for :func:`main` to mask in any failure."""
-    _ERROR_MASK[:] = _keys_in_use(client)
-    return _ERROR_MASK
+    """The keys in use, registered for :func:`main` to mask in everything it
+    prints. :func:`_client` has registered them already; this returns them."""
+    _mask(_keys_in_use(client))
+    return _MASK
 
 
 def _keys_in_use(client: Client) -> list[str]:
     """The API key this command sends, and the keys its environment holds."""
     bearer = str(getattr(client._t, "_headers", {}).get("Authorization", ""))
-    keys = [bearer.removeprefix("Bearer ")]
-    keys += [os.environ.get(name, "") for name in ("MANDALA_API_KEY", "MANDALA_MODEL_KEY")]
-    return sorted({k for key in keys for k in (key, key.strip()) if k}, key=len, reverse=True)
-
-
-def _redacted(value: Any, keys: Sequence[str]) -> Any:
-    """``value`` with every key in *keys* masked, in each string it holds."""
-    if isinstance(value, str):
-        for key in keys:
-            value = value.replace(key, "[REDACTED]")
-        return value
-    if isinstance(value, Mapping):
-        return {k: _redacted(v, keys) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_redacted(v, keys) for v in value]
-    return value
+    return [bearer.removeprefix("Bearer "), *_env_keys()]
 
 
 def _schedule_state(s: AgentSchedule) -> str:
@@ -4363,7 +4468,8 @@ def _ssh_connect(target: str, extra: list[str]) -> int:
     gw = _openssh.gateway()
     quoted = shlex.quote(target)
     with _client() as client:
-        c = _resolve(client, target)
+        # A session runs commands: by name, only on a complete listing.
+        c = _resolve_to_change(client, target)
         computer_id = _ssh_id(c)
         label = c.name or c.id
         access = c.ssh_access()
@@ -4555,7 +4661,7 @@ def _ssh_setup(target: str, key: str | None, *, as_json: bool, no_proof: bool = 
     fingerprint = _openssh.fingerprint(line)
     gw = _openssh.gateway()
     with _client() as client:
-        c = _resolve(client, target)
+        c = _resolve_to_change(client, target)
         # Before anything is registered or switched: an id ssh cannot be
         # handed, or a computer that cannot run SSH, should cost the caller
         # nothing but this read.
@@ -4870,7 +4976,12 @@ def _access_lines(label: str, access: SshAccess) -> list[str]:
 
 def _cmd_ssh_access(args: argparse.Namespace) -> int:
     with _client() as client:
-        c = _resolve(client, args.target)
+        # Only a change needs a complete listing to match a name in.
+        c = (
+            _resolve(client, args.target)
+            if args.state is None
+            else _resolve_to_change(client, args.target)
+        )
         if args.state is None:
             access = c.ssh_access()
         else:
@@ -5326,7 +5437,7 @@ def _cmd_browser_proxy_set(args: argparse.Namespace) -> int:
     _api.browser_proxy_body(proxy)
     key = _sent_key(args)
     with _client() as client:
-        c = _resolve(client, args.target)
+        c = _resolve_to_change(client, args.target)
         if args.credentials is None and not args.no_credentials:
             # The setting is replaced whole, so a change that named no
             # credentials would remove the proxy's, and its upstream would then
@@ -5355,7 +5466,7 @@ def _cmd_browser_proxy_set(args: argparse.Namespace) -> int:
 def _cmd_browser_proxy_clear(args: argparse.Namespace) -> int:
     key = _sent_key(args)
     with _client() as client:
-        c = _resolve(client, args.target).set_browser_proxy(None, idempotency_key=key)
+        c = _resolve_to_change(client, args.target).set_browser_proxy(None, idempotency_key=key)
         if args.wait:
             _wait_for_proxy(c, expect_browser_proxy=False)
     return _proxy_result(args, c, record=True)
@@ -5468,7 +5579,7 @@ def _cmd_egress_proxy_set(args: argparse.Namespace) -> int:
     _api.egress_proxy_body(proxy)
     key = _sent_key(args)
     with _client() as client:
-        c = _resolve(client, args.target)
+        c = _resolve_to_change(client, args.target)
         if args.credentials is None and not args.no_credentials:
             # browser-proxy set's rule: the setting is replaced whole, so read
             # fresh and carry the current id over, but only to the same server,
@@ -5494,7 +5605,7 @@ def _cmd_egress_proxy_set(args: argparse.Namespace) -> int:
 def _cmd_egress_proxy_clear(args: argparse.Namespace) -> int:
     key = _sent_key(args)
     with _client() as client:
-        c = _resolve(client, args.target).set_egress_proxy(None, idempotency_key=key)
+        c = _resolve_to_change(client, args.target).set_egress_proxy(None, idempotency_key=key)
     return _egress_proxy_result(args, c, record=True)
 
 
@@ -5598,8 +5709,27 @@ def _parser() -> _Parser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # The keys the environment holds are masked from the first line printed,
+    # a usage error included: the command line may repeat one (OPL-7062).
+    _MASK.clear()
+    _mask(_env_keys())
+    stdout, stderr = sys.stdout, sys.stderr
+    sys.stdout, sys.stderr = _Masked(stdout), _Masked(stderr)
+    try:
+        return _main(argv)
+    except SystemExit as e:
+        # Printed after this returns, past the masked streams: a refusal's
+        # message, which may quote the command line or a response.
+        if isinstance(e.code, str):
+            _mask_saved()
+            e.code = _redacted(e.code, _MASK)
+        raise
+    finally:
+        sys.stdout, sys.stderr = stdout, stderr
+
+
+def _main(argv: list[str] | None) -> int:
     words = list(sys.argv[1:] if argv is None else argv)
-    _ERROR_MASK.clear()
     as_json = False
     # Whether the command takes --idempotency-key, which the recovery line
     # then offers to resend under.
@@ -5644,18 +5774,20 @@ def main(argv: list[str] | None = None) -> int:
         return int(args.fn(args))
     except _Failure as e:
         if not as_json:
-            if _ERROR_MASK and isinstance(e.code, str):
-                e.code = _redacted(e.code, _ERROR_MASK)
             raise
-        _json_failure(_redacted(_error_info(e), _ERROR_MASK))
+        _mask_saved()
+        _json_failure(_error_info(e))
         return 1
     except (MandalaError, ValueError, OSError) as e:
+        _mask_saved()
         if as_json:
-            _json_failure(_redacted(_error_info(e), _ERROR_MASK))
+            _json_failure(_error_info(e))
         else:
             # The message can be the response's own text: escaped, so a
-            # newline in it cannot forge a recovery line below it.
-            message = _printable(_redacted(str(e), _ERROR_MASK))
+            # newline in it cannot forge a recovery line below it. Masked
+            # before it is escaped, as the stream would miss a key an escape
+            # broke up.
+            message = _printable(_redacted(str(e), _MASK))
             if isinstance(e, APIError):
                 message = _with_status(e, message)
             print(f"{PROG}: {message}", file=sys.stderr)

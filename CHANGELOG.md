@@ -9,6 +9,20 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+### Fixed
+
+- CLI: `mandala-py` masks `MANDALA_API_KEY`, `MANDALA_MODEL_KEY` and the key
+  a command sends (from a saved profile too) as `[REDACTED]` in everything it
+  prints, text and `--json`: usage errors, its own refusals before any
+  request, the platform's error text, and values from responses such as a
+  computer's name. Before, only some commands masked, and only their errors.
+- CLI: `ssh-access COMPUTER on|off`, `move`, an `scp` upload, `ssh --setup`,
+  `terminal`, `ssh COMPUTER`, and `browser-proxy` / `egress-proxy` `set` and
+  `clear` refuse to match a
+  computer by name when the fleet listing is incomplete (`incomplete_listing`),
+  as `agent schedules create` and `guest-token on|off` already did; pass the
+  computer's id. Reads still match names in an incomplete listing.
+
 ## [0.28.0] - 2026-12-07
 
 ### Added
