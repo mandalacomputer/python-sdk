@@ -3683,6 +3683,17 @@ _ALREADY_JSON = "accepted for parity; the record is printed as JSON either way"
 #: The shortest start of a key masked where a text ends: a shorter one is no secret.
 _CUT_KEY_MIN = 4
 
+#: Keys :func:`main` masks in a failure it reports: set before its first
+#: request by a command whose answers or errors may echo what it sent (a
+#: schedule's cron or prompt, which the platform quotes back when it refuses).
+_ERROR_MASK: list[str] = []
+
+
+def _mask_errors(client: Client) -> list[str]:
+    """The keys in use, registered for :func:`main` to mask in any failure."""
+    _ERROR_MASK[:] = _keys_in_use(client)
+    return _ERROR_MASK
+
 
 def _keys_in_use(client: Client) -> list[str]:
     """The API key this command sends, and the keys its environment holds."""
@@ -3789,6 +3800,9 @@ def _schedule_checked(**fields: Any) -> None:
         )
     except ValueError as e:
         _die(f"agent schedules: {e}", "invalid_arguments")
+    cost = fields.get("max_cost_usd")
+    if isinstance(cost, float) and not math.isfinite(cost):
+        _die("agent schedules: --max-cost-usd must be a finite number", "invalid_arguments")
 
 
 def _cmd_agent_schedules_create(args: argparse.Namespace) -> int:
@@ -3809,6 +3823,7 @@ def _cmd_agent_schedules_create(args: argparse.Namespace) -> int:
         }
     )
     with _client() as client:
+        keys = _mask_errors(client)
         computer = _resolve_to_change(client, args.computer)
         created = client.agent_schedules.create(
             computer.id,
@@ -3822,7 +3837,6 @@ def _cmd_agent_schedules_create(args: argparse.Namespace) -> int:
             name=args.name,
             paused=True if args.paused else None,
         )
-        keys = _keys_in_use(client)
     return _print_schedule(args, created, keys)
 
 
@@ -3832,11 +3846,11 @@ def _cmd_agent_schedules_list(args: argparse.Namespace) -> int:
     except ValueError as e:
         _die(f"agent schedules list: {e}", "invalid_arguments")
     with _client() as client:
+        keys = _mask_errors(client)
         computer_id = None if args.computer is None else _resolve(client, args.computer).id
         page = client.agent_schedules.list(
             computer_id=computer_id, limit=args.limit, before=args.before
         )
-        keys = _keys_in_use(client)
     schedules = [_safe_schedule(s, keys) for s in page.schedules]
     if args.json:
         _json(
@@ -3878,8 +3892,8 @@ def _cmd_agent_schedules_list(args: argparse.Namespace) -> int:
 
 def _cmd_agent_schedules_get(args: argparse.Namespace) -> int:
     with _client() as client:
+        keys = _mask_errors(client)
         schedule = client.agent_schedules.get(args.schedule)
-        keys = _keys_in_use(client)
     return _print_schedule(args, schedule, keys)
 
 
@@ -3910,19 +3924,19 @@ def _cmd_agent_schedules_update(args: argparse.Namespace) -> int:
         )
     _schedule_checked(**changes)
     with _client() as client:
+        keys = _mask_errors(client)
         updated = client.agent_schedules.update(args.schedule, **changes)
-        keys = _keys_in_use(client)
     return _print_schedule(args, updated, keys)
 
 
 def _cmd_agent_schedules_pause(args: argparse.Namespace) -> int:
     with _client() as client:
+        keys = _mask_errors(client)
         changed = (
             client.agent_schedules.pause(args.schedule)
             if args.verb2 == "pause"
             else client.agent_schedules.resume(args.schedule)
         )
-        keys = _keys_in_use(client)
     return _print_schedule(args, changed, keys)
 
 
@@ -3936,6 +3950,7 @@ def _cmd_agent_schedules_delete(args: argparse.Namespace) -> int:
             "confirmation_required",
         )
     with _client() as client:
+        _mask_errors(client)
         client.agent_schedules.delete(args.schedule)
     if args.json:
         _json({"id": args.schedule, "deleted": True})
@@ -5571,6 +5586,7 @@ def _parser() -> _Parser:
 
 def main(argv: list[str] | None = None) -> int:
     words = list(sys.argv[1:] if argv is None else argv)
+    _ERROR_MASK.clear()
     as_json = False
     # Whether the command takes --idempotency-key, which the recovery line
     # then offers to resend under.
@@ -5616,15 +5632,15 @@ def main(argv: list[str] | None = None) -> int:
     except _Failure as e:
         if not as_json:
             raise
-        _json_failure(_error_info(e))
+        _json_failure(_redacted(_error_info(e), _ERROR_MASK))
         return 1
     except (MandalaError, ValueError, OSError) as e:
         if as_json:
-            _json_failure(_error_info(e))
+            _json_failure(_redacted(_error_info(e), _ERROR_MASK))
         else:
             # The message can be the response's own text: escaped, so a
             # newline in it cannot forge a recovery line below it.
-            message = _printable(str(e))
+            message = _printable(_redacted(str(e), _ERROR_MASK))
             if isinstance(e, APIError):
                 message = _with_status(e, message)
             print(f"{PROG}: {message}", file=sys.stderr)

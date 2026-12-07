@@ -301,3 +301,31 @@ def test_reading_by_name_still_works_on_an_incomplete_listing() -> None:
     _partial_listing(COMPUTERS)
     respx.get(f"{BASE}/computers/vm-1/guest-token").mock(return_value=httpx.Response(200, json=ON))
     assert _cli.main(["guest-token", "dev", "--json"]) == 0
+
+
+@pytest.mark.parametrize("cost", ["nan", "inf", "-inf", "1e309"])
+def test_create_refuses_a_cost_that_is_not_finite_before_any_request(
+    cost: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Codex, round 3 on the Python PR.
+    argv = ["agent", "schedules", "create", "p", "--computer", "dev", "--cron", "0 9 * * *"]
+    with respx.mock(assert_all_called=False) as mock:
+        assert _cli.main([*argv, f"--max-cost-usd={cost}", "--json"]) == 1
+        assert not mock.calls
+    assert json.loads(capsys.readouterr().err)["error"]["code"] == "invalid_arguments"
+
+
+@pytest.mark.parametrize("as_json", [True, False])
+@respx.mock
+def test_a_key_the_platform_quotes_back_in_a_refusal_is_masked(
+    as_json: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Codex, round 3 on the Python PR: a 400 quoting the cron it refused.
+    respx.patch(ONE).mock(
+        return_value=httpx.Response(400, json={"error": "cron 'com_test * * * *' is not valid"})
+    )
+    argv = ["agent", "schedules", "update", SCHEDULE_ID, "--cron", "com_test * * * *"]
+    assert _cli.main([*argv, *(["--json"] if as_json else [])]) == 1
+    out, err = capsys.readouterr()
+    assert "com_test" not in out + err
+    assert "[REDACTED]" in err
