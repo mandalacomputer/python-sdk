@@ -269,3 +269,44 @@ def test_json_stays_json_when_a_short_key_matches_a_number(
     record = json.loads(capsys.readouterr().out)
     assert record["name"] == "[REDACTED]"
     assert record["ram_mb"] == 2048
+
+
+@pytest.mark.parametrize("as_json", [True, False])
+def test_a_saved_profiles_key_is_masked_before_its_workspace_is_printed(
+    as_json: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    # Codex, round 1: a profile's details are printed before any client exists.
+    document = json.loads((Path(__file__).parent / "fixtures/credentials-v1.json").read_bytes())[
+        "base_document"
+    ]
+    entry = document["profiles"]["Work"]
+    entry["scope"]["workspace_name"] = f"team {entry['api_key']}"
+    store = tmp_path / ".mandala"
+    store.mkdir(mode=0o700)
+    (store / "credentials.json").write_text(json.dumps(document))
+    (store / "credentials.json").chmod(0o600)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    for name in ("MANDALA_API_KEY", "MANDALA_MODEL_KEY", "MANDALA_PROFILE"):
+        monkeypatch.delenv(name, raising=False)
+    with respx.mock(assert_all_called=False) as mock:
+        argv = ["workspaces", "current", "--profile", "Work", *(["--json"] if as_json else [])]
+        code, printed = _run(argv, capsys)
+        assert not mock.calls
+    assert code == 0
+    assert entry["api_key"] not in printed
+    assert "team [REDACTED]" in printed
+
+
+def test_a_line_sent_straight_to_the_terminal_is_masked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Codex, round 1: ssh-keygen's lines under --json go to the terminal, past
+    # the masked streams, spelled by _shown.
+    monkeypatch.setattr(_cli, "_MASK", [])
+    _cli._mask([KEY])
+    assert (
+        _cli._shown(f"signing with /home/{KEY}/id\x1b") == "signing with /home/[REDACTED]/id\\u001b"
+    )

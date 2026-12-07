@@ -312,8 +312,10 @@ _Spell = Callable[[object], str]
 
 
 def _shown(value: object) -> str:
-    """``value`` as a terminal line quotes it: escaped with :func:`_printable`."""
-    return _printable(str(value))
+    """``value`` as a terminal line quotes it: the keys in :data:`_MASK`
+    masked, then escaped with :func:`_printable`. Masked here as well as over
+    the streams: some lines go straight to the terminal (OPL-7062)."""
+    return _printable(_redacted(str(value), _MASK))
 
 
 def _die(
@@ -3527,6 +3529,15 @@ def _defaults_or_refuse() -> dict[str, WorkspaceDefault]:
         )
 
 
+def _saved_profile(profile: str | None) -> tuple[str, dict[str, Any]]:
+    """:func:`saved_profile`, its key registered for masking before anything
+    from the profile (a workspace's name) is printed (OPL-7062)."""
+    name, entry = saved_profile(profile)
+    if isinstance(entry.get("api_key"), str):
+        _mask([entry["api_key"]])
+    return name, entry
+
+
 def _scope(args: argparse.Namespace, *, mutating: bool = True) -> str | None:
     """``secrets`` and ``api-keys create``: ``--workspace``, else the saved
     profile's default from ``workspaces use`` — when the key is account-wide and
@@ -3538,7 +3549,7 @@ def _scope(args: argparse.Namespace, *, mutating: bool = True) -> str | None:
         return str(args.workspace)
     if _environment_key():
         return None
-    name, entry = saved_profile(None)
+    name, entry = _saved_profile(None)
     if entry["scope"]["type"] != "account":
         return None
     quiet = bool(getattr(args, "json", False))
@@ -3576,7 +3587,7 @@ def _cmd_workspaces_use(args: argparse.Namespace) -> int:
             "so there is no profile to save it in.",
             "no_saved_profile",
         )
-    name, entry = saved_profile(args.profile)
+    name, entry = _saved_profile(args.profile)
     if args.clear:
         removed = remove_workspace_default(name)
         if args.json:
@@ -3640,7 +3651,7 @@ def _cmd_workspaces_current(args: argparse.Namespace) -> int:
                 f"key's own scope (`{PROG} whoami` shows it)."
             )
         return 0
-    name, entry = saved_profile(args.profile)
+    name, entry = _saved_profile(args.profile)
     scope = entry["scope"]
     if scope["type"] == "workspace":
         own_id, own_name = str(scope["workspace_id"]), str(scope["workspace_name"])
