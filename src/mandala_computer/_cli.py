@@ -3950,16 +3950,18 @@ def _cmd_agent_schedules_pause(args: argparse.Namespace) -> int:
 
 
 def _cmd_agent_schedules_delete(args: argparse.Namespace) -> int:
-    if not args.yes:
-        _die(
-            lambda s: (
-                f"deleting schedule {s(args.schedule)} stops it firing for good; runs it already "
-                "started are untouched. Pass --yes to delete it"
-            ),
-            "confirmation_required",
-        )
     with _client() as client:
+        # Keys registered first: the refusal quotes the argument, which may be
+        # a pasted key. Building the client sends nothing.
         _mask_errors(client)
+        if not args.yes:
+            _die(
+                lambda s: (
+                    f"deleting schedule {s(args.schedule)} stops it firing for good; runs it "
+                    "already started are untouched. Pass --yes to delete it"
+                ),
+                "confirmation_required",
+            )
         client.agent_schedules.delete(args.schedule)
     if args.json:
         _json({"id": args.schedule, "deleted": True})
@@ -4048,6 +4050,8 @@ def _agent_parser(sub: Any) -> None:
 
 def _cmd_guest_token(args: argparse.Namespace) -> int:
     with _client() as client:
+        # Before resolution: its refusals quote the target, which may be a key.
+        _mask_errors(client)
         c = (
             _resolve(client, args.target)
             if args.state is None

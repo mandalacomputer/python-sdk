@@ -362,3 +362,39 @@ def test_a_change_by_id_needs_no_fleet_listing() -> None:
     )
     assert _cli.main(["guest-token", "vm-0123456789ab", "off", "--json"]) == 0
     assert put.called and not listing.called
+
+
+def _refusal(argv: list[str], capsys: pytest.CaptureFixture[str]) -> str:
+    """What a refusal prints: --json reports on stderr and returns 1; text mode
+    exits with the (masked) message as the exit code, as every refusal does."""
+    if "--json" in argv:
+        assert _cli.main(argv) == 1
+        return capsys.readouterr().err
+    with pytest.raises(SystemExit) as exit_:
+        _cli.main(argv)
+    return str(exit_.value.code)
+
+
+@pytest.mark.parametrize("json_flag", [True, False])
+def test_the_delete_refusal_masks_a_pasted_key(
+    json_flag: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = ["agent", "schedules", "delete", "com_test"] + (["--json"] if json_flag else [])
+    with respx.mock(assert_all_called=False) as mock:
+        out = _refusal(argv, capsys)
+        assert not mock.calls
+    assert "com_test" not in out
+    assert ("confirmation_required" if json_flag else "--yes") in out
+
+
+@pytest.mark.parametrize("json_flag", [True, False])
+@respx.mock
+def test_the_guest_token_refusal_masks_a_pasted_key(
+    json_flag: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _partial_listing([{"id": "vm-9", "name": "com_test", "status": "running", "os": "linux"}])
+    argv = ["guest-token", "com_test", "off"] + (["--json"] if json_flag else [])
+    out = _refusal(argv, capsys)
+    assert "com_test" not in out
+    if json_flag:
+        assert json.loads(out)["error"]["code"] == "incomplete_listing"
