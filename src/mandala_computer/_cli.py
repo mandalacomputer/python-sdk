@@ -3655,6 +3655,31 @@ _ALREADY_JSON = "accepted for parity; the record is printed as JSON either way"
 # --- agent schedules and guest tokens ---------------------------------------
 
 
+#: The shortest start of a key masked where a text ends: a shorter one is no secret.
+_CUT_KEY_MIN = 4
+
+
+def _keys_in_use(client: Client) -> list[str]:
+    """The API key this command sends, and the keys its environment holds."""
+    bearer = str(getattr(client._t, "_headers", {}).get("Authorization", ""))
+    keys = [bearer.removeprefix("Bearer ")]
+    keys += [os.environ.get(name, "") for name in ("MANDALA_API_KEY", "MANDALA_MODEL_KEY")]
+    return sorted({k for key in keys for k in (key, key.strip()) if k}, key=len, reverse=True)
+
+
+def _redacted(value: Any, keys: Sequence[str]) -> Any:
+    """``value`` with every key in *keys* masked, in each string it holds."""
+    if isinstance(value, str):
+        for key in keys:
+            value = value.replace(key, "[REDACTED]")
+        return value
+    if isinstance(value, Mapping):
+        return {k: _redacted(v, keys) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redacted(v, keys) for v in value]
+    return value
+
+
 def _schedule_state(s: AgentSchedule) -> str:
     """``active``, or ``paused`` and why, as the listing and a read show it."""
     if not s.paused:
@@ -3682,7 +3707,32 @@ def _schedule_lines(s: AgentSchedule) -> list[str]:
     return [_printable(line) for line in lines]
 
 
-def _print_schedule(args: argparse.Namespace, s: AgentSchedule) -> int:
+def _cut_redacted(text: str, keys: Sequence[str]) -> str:
+    """*text* redacted, and its end masked too where a key begins there.
+
+    The platform keeps only the start of a long prompt, so a key typed across
+    that cut is kept in part, and a part no longer matches the whole key. The
+    TypeScript CLI masks a schedule's prompt the same way.
+    """
+    text = _redacted(text, keys)
+    for key in keys:
+        for n in range(min(len(key) - 1, len(text)), _CUT_KEY_MIN - 1, -1):
+            if text.endswith(key[:n]):
+                return text[:-n] + "[REDACTED]"
+    return text
+
+
+def _safe_schedule(s: AgentSchedule, keys: Sequence[str]) -> AgentSchedule:
+    """*s* with the keys in use masked wherever they appear, and a key cut off
+    at the end of its prompt masked too."""
+    raw = _redacted(dict(s.raw), keys)
+    if isinstance(raw.get("prompt"), str):
+        raw["prompt"] = _cut_redacted(raw["prompt"], keys)
+    return AgentSchedule.from_api(raw)
+
+
+def _print_schedule(args: argparse.Namespace, s: AgentSchedule, keys: Sequence[str]) -> int:
+    s = _safe_schedule(s, keys)
     if args.json:
         _json(dict(s.raw))
     else:
@@ -3747,25 +3797,32 @@ def _cmd_agent_schedules_create(args: argparse.Namespace) -> int:
             name=args.name,
             paused=True if args.paused else None,
         )
-    return _print_schedule(args, created)
+        keys = _keys_in_use(client)
+    return _print_schedule(args, created, keys)
 
 
 def _cmd_agent_schedules_list(args: argparse.Namespace) -> int:
+    try:
+        _api.agent_page_params(None, args.limit, args.before)
+    except ValueError as e:
+        _die(f"agent schedules list: {e}", "invalid_arguments")
     with _client() as client:
         computer_id = None if args.computer is None else _resolve(client, args.computer).id
         page = client.agent_schedules.list(
             computer_id=computer_id, limit=args.limit, before=args.before
         )
+        keys = _keys_in_use(client)
+    schedules = [_safe_schedule(s, keys) for s in page.schedules]
     if args.json:
         _json(
             {
-                "schedules": [dict(s.raw) for s in page.schedules],
+                "schedules": [dict(s.raw) for s in schedules],
                 "has_more": page.has_more,
                 "next_before": page.next_before,
             }
         )
         return 0
-    if page.schedules:
+    if schedules:
         print(
             _table(
                 ["ID", "STATE", "COMPUTER", "CRON", "TIMEZONE", "NEXT FIRE", "NAME", "PROMPT"],
@@ -3780,7 +3837,7 @@ def _cmd_agent_schedules_list(args: argparse.Namespace) -> int:
                         s.name or "-",
                         s.prompt if len(s.prompt) <= 60 else s.prompt[:59] + "\u2026",
                     ]
-                    for s in page.schedules
+                    for s in schedules
                 ],
             )
         )
@@ -3797,7 +3854,8 @@ def _cmd_agent_schedules_list(args: argparse.Namespace) -> int:
 def _cmd_agent_schedules_get(args: argparse.Namespace) -> int:
     with _client() as client:
         schedule = client.agent_schedules.get(args.schedule)
-    return _print_schedule(args, schedule)
+        keys = _keys_in_use(client)
+    return _print_schedule(args, schedule, keys)
 
 
 def _cmd_agent_schedules_update(args: argparse.Namespace) -> int:
@@ -3828,7 +3886,8 @@ def _cmd_agent_schedules_update(args: argparse.Namespace) -> int:
     _schedule_checked(**changes)
     with _client() as client:
         updated = client.agent_schedules.update(args.schedule, **changes)
-    return _print_schedule(args, updated)
+        keys = _keys_in_use(client)
+    return _print_schedule(args, updated, keys)
 
 
 def _cmd_agent_schedules_pause(args: argparse.Namespace) -> int:
@@ -3838,7 +3897,8 @@ def _cmd_agent_schedules_pause(args: argparse.Namespace) -> int:
             if args.verb2 == "pause"
             else client.agent_schedules.resume(args.schedule)
         )
-    return _print_schedule(args, changed)
+        keys = _keys_in_use(client)
+    return _print_schedule(args, changed, keys)
 
 
 def _cmd_agent_schedules_delete(args: argparse.Namespace) -> int:

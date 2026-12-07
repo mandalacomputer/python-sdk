@@ -137,6 +137,47 @@ def test_get_prints_the_schedule(capsys: pytest.CaptureFixture[str]) -> None:
     assert "thread: none (each fire starts afresh)" in out
 
 
+@pytest.mark.parametrize("verb", ["get", "pause"])
+@pytest.mark.parametrize("as_json", [True, False])
+@respx.mock
+def test_a_key_in_the_prompt_is_masked(
+    verb: str, as_json: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Codex, round 1 on the Python PR: the TS CLI masked it, this one did not.
+    leaky = {**SCHEDULE, "prompt": "log in with com_test then check", "name": "com_test"}
+    respx.get(ONE).mock(return_value=httpx.Response(200, json=leaky))
+    respx.patch(ONE).mock(return_value=httpx.Response(200, json=leaky))
+    argv = ["agent", "schedules", verb, SCHEDULE_ID, *(["--json"] if as_json else [])]
+    assert _cli.main(argv) == 0
+    out = capsys.readouterr().out
+    assert "com_test" not in out
+    assert "[REDACTED]" in out
+
+
+@respx.mock
+def test_a_key_cut_off_at_the_end_of_a_listed_prompt_is_masked(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cut = {**SCHEDULE, "prompt": "use com_tes"}
+    respx.get(LIST).mock(
+        return_value=httpx.Response(200, json={"schedules": [cut], "has_more": False})
+    )
+    assert _cli.main(["agent", "schedules", "list", "--json"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["schedules"][0]["prompt"] == "use [REDACTED]"
+
+
+@pytest.mark.parametrize("bad", [["--limit", "0"], ["--before", " "]])
+def test_list_refuses_a_bad_page_before_looking_up_the_computer(
+    bad: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    with respx.mock(assert_all_called=False) as mock:
+        argv = ["agent", "schedules", "list", "--computer", "missing", *bad, "--json"]
+        assert _cli.main(argv) == 1
+        assert not mock.calls
+    assert json.loads(capsys.readouterr().err)["error"]["code"] == "invalid_arguments"
+
+
 @respx.mock
 def test_update_sends_only_what_is_given_and_clears_on_request() -> None:
     patch = respx.patch(ONE).mock(return_value=httpx.Response(200, json=SCHEDULE))
