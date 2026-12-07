@@ -250,9 +250,11 @@ def _mask_saved() -> None:
 
 
 def _mask(keys: Sequence[str]) -> None:
-    """Add *keys*, each as given and trimmed as the credential resolver trims
-    it (a byte order mark included), to :data:`_MASK`."""
-    found = {k for key in (*_MASK, *keys) for k in (key, key.strip(), _credentials._trim(key)) if k}
+    """Add *keys*, each as given, trimmed as the credential resolver trims
+    it (a byte order mark included), and as ``repr`` spells it (argparse
+    quotes a value it refuses that way), to :data:`_MASK`."""
+    forms = {k for key in keys for k in (key, key.strip(), _credentials._trim(key)) if k}
+    found = {*_MASK, *forms, *(repr(k)[1:-1] for k in forms)}
     _MASK[:] = sorted(found, key=len, reverse=True)
 
 
@@ -3563,6 +3565,9 @@ def _saved_profile(profile: str | None) -> tuple[str, dict[str, Any]]:
     """:func:`saved_profile`, every saved key registered for masking before anything
     from the profile (a workspace's name) is printed (OPL-7062)."""
     name, entry = saved_profile(profile)
+    # This profile's key from the read shown, and then every other saved key.
+    if isinstance(entry.get("api_key"), str):
+        _mask([entry["api_key"]])
     _mask_saved()
     return name, entry
 

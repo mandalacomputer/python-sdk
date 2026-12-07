@@ -426,3 +426,21 @@ def test_another_saved_profiles_key_is_masked_in_success_output(
     code, printed = _run(argv, capsys)
     assert code == 0
     assert other not in printed
+
+
+@pytest.mark.parametrize("as_json", [True, False])
+def test_a_key_argparse_quotes_with_escapes_is_masked(
+    as_json: bool, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Codex, round 4: argparse quotes a refused value with repr, which doubles
+    # a backslash, so the key as given no longer matched.
+    odd = "com_a\\b"
+    monkeypatch.setenv("MANDALA_MODEL_KEY", odd)
+    with respx.mock(assert_all_called=False):
+        code, printed = _run(
+            ["move", "dev", "--ram-mb", odd, *(["--json"] if as_json else [])], capsys
+        )
+    assert code == 2
+    assert odd not in printed
+    assert "com_a\\\\b" not in printed
+    assert "[REDACTED]" in printed
