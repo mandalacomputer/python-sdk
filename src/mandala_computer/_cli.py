@@ -1021,6 +1021,31 @@ def _resolve(client: Client, target: str, computers: Listing[Computer] | None = 
     _die(lambda s: f"no computer named {target!r}. You have:\n{have(s)}", "not_found")
 
 
+def _resolve_to_change(client: Client, target: str) -> Computer:
+    """:func:`_resolve`, for a command that changes the computer it finds.
+
+    A name is matched only in a complete listing: one a host outage left
+    partial may hide another computer of that name, or the one that now has
+    it, and the change would land on the wrong computer. An id needs no
+    listing to be sure of, so it is still taken.
+    """
+    computers = client.computers.list(allow_partial=True)
+    if (
+        not computers.is_complete
+        and not _COMPUTER_ID.fullmatch(target)
+        and not any(c.id == target for c in computers)
+    ):
+        _die(
+            lambda s: (
+                f"{s(target)} is a name, and the fleet listing is incomplete, so another "
+                "computer may have it; pass the computer's id, or retry when every host "
+                "is reachable"
+            ),
+            "incomplete_listing",
+        )
+    return _resolve(client, target, computers)
+
+
 # --- terminal --------------------------------------------------------------
 
 
@@ -3784,7 +3809,7 @@ def _cmd_agent_schedules_create(args: argparse.Namespace) -> int:
         }
     )
     with _client() as client:
-        computer = _resolve(client, args.computer)
+        computer = _resolve_to_change(client, args.computer)
         created = client.agent_schedules.create(
             computer.id,
             args.cron,
@@ -3999,7 +4024,11 @@ def _agent_parser(sub: Any) -> None:
 
 def _cmd_guest_token(args: argparse.Namespace) -> int:
     with _client() as client:
-        c = _resolve(client, args.target)
+        c = (
+            _resolve(client, args.target)
+            if args.state is None
+            else _resolve_to_change(client, args.target)
+        )
         setting: GuestTokenSetting | GuestTokenSettingChange
         if args.state is None:
             setting = c.guest_token_setting()

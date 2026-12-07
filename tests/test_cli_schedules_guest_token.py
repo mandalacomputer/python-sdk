@@ -251,3 +251,53 @@ def test_guest_token_refuses_another_state() -> None:
     with pytest.raises(SystemExit) as exit_:
         _cli.main(["guest-token", "dev", "maybe"])
     assert exit_.value.code == 2
+
+
+def _partial_listing(rows: list[dict[str, Any]]) -> None:
+    respx.get(f"{BASE}/computers").mock(
+        return_value=httpx.Response(200, json=rows, headers={"X-GC-Incomplete": "1"})
+    )
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["guest-token", "dev", "off", "--json"],
+        ["guest-token", "dev", "on", "--json"],
+        ["agent", "schedules", "create", "p", "--computer", "dev", "--cron", "0 9 * * *", "--json"],
+    ],
+)
+def test_a_change_by_name_is_refused_on_an_incomplete_listing(
+    argv: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Codex, round 2 on the Python PR: the one "dev" an outage left visible
+    # may not be the one meant, and the change would land on it.
+    with respx.mock(assert_all_called=False) as mock:
+        mock.get(f"{BASE}/computers").mock(
+            return_value=httpx.Response(200, json=COMPUTERS, headers={"X-GC-Incomplete": "1"})
+        )
+        put = mock.put(f"{BASE}/computers/vm-1/guest-token")
+        post = mock.post(f"{BASE}/computers/vm-1/agent/schedules")
+        assert _cli.main(argv) == 1
+        assert not put.called and not post.called
+    assert json.loads(capsys.readouterr().err)["error"]["code"] == "incomplete_listing"
+
+
+@respx.mock
+def test_a_change_by_id_goes_ahead_on_an_incomplete_listing() -> None:
+    _partial_listing([])
+    respx.get(f"{BASE}/computers/vm-0123456789ab").mock(
+        return_value=httpx.Response(200, json={**COMPUTERS[0], "id": "vm-0123456789ab"})
+    )
+    put = respx.put(f"{BASE}/computers/vm-0123456789ab/guest-token").mock(
+        return_value=httpx.Response(200, json=OFF_CHANGE)
+    )
+    assert _cli.main(["guest-token", "vm-0123456789ab", "off", "--json"]) == 0
+    assert put.called
+
+
+@respx.mock
+def test_reading_by_name_still_works_on_an_incomplete_listing() -> None:
+    _partial_listing(COMPUTERS)
+    respx.get(f"{BASE}/computers/vm-1/guest-token").mock(return_value=httpx.Response(200, json=ON))
+    assert _cli.main(["guest-token", "dev", "--json"]) == 0
