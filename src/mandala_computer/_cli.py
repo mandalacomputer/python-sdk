@@ -119,7 +119,7 @@ import threading
 import time
 import urllib.parse
 from collections import Counter
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
 from types import FrameType
@@ -209,6 +209,75 @@ _MAX_FRAME = 1 << 22
 # Captured once so path parsing and platform guards can be tested without
 # mutating the process-wide ``os`` module.
 LOCAL_WINDOWS = os.name == "nt"
+
+
+#: The environment variables whose values are credentials: masked in
+#: everything this CLI prints, as ``mandala`` masks them.
+_KEY_VARIABLES = ("MANDALA_API_KEY", "MANDALA_MODEL_KEY")
+
+#: The keys :func:`main` masks in everything it prints, longest first: those
+#: the environment holds, registered before the command line is parsed, and
+#: the key a command sends, registered when its client is built (OPL-7062).
+_MASK: list[str] = []
+
+
+def _env_keys() -> list[str]:
+    return [os.environ.get(name, "") for name in _KEY_VARIABLES]
+
+
+def _mask(keys: Sequence[str]) -> None:
+    """Add *keys*, each as given and trimmed, to :data:`_MASK`."""
+    found = {k for key in (*_MASK, *keys) for k in (key, key.strip()) if k}
+    _MASK[:] = sorted(found, key=len, reverse=True)
+
+
+def _redacted(value: Any, keys: Sequence[str]) -> Any:
+    """``value`` with every key in *keys* masked, in each string it holds,
+    a mapping's keys included."""
+    if isinstance(value, str):
+        for key in keys:
+            value = value.replace(key, "[REDACTED]")
+        return value
+    if isinstance(value, Mapping):
+        return {_redacted(k, keys): _redacted(v, keys) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redacted(v, keys) for v in value]
+    return value
+
+
+class _Masked:
+    """A text stream that masks :data:`_MASK` in everything written to it.
+
+    :func:`main` puts one over stdout and stderr, so no line this CLI prints —
+    a usage error, a refusal, the platform's error text, or a name in a
+    response — can repeat a key (OPL-7062). Everything else, the file
+    descriptor and the binary buffer included, is the stream's own.
+    """
+
+    def __init__(self, stream: Any) -> None:
+        self._stream = stream
+
+    def write(self, text: str) -> int:
+        self._stream.write(_redacted(text, _MASK) if _MASK and isinstance(text, str) else text)
+        return len(text)
+
+    def writelines(self, lines: Iterable[str]) -> None:
+        for line in lines:
+            self.write(line)
+
+    @property
+    def unmasked(self) -> Any:
+        """The stream beneath, for a JSON document masked before it was
+        encoded: masked again as text, a short key could match a number."""
+        return self._stream
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._stream, name)
+
+
+def _unmasked(stream: Any) -> Any:
+    """*stream* without the :class:`_Masked` over it, if it has one."""
+    return stream.unmasked if isinstance(stream, _Masked) else stream
 
 
 class _Failure(SystemExit):
@@ -516,7 +585,7 @@ def _json_failure(info: dict[str, Any]) -> None:
     itself, with no envelope around it, so a failure leaves stdout empty and
     nothing a script reads there can be mistaken for an answer.
     """
-    print(json.dumps({"error": info}, sort_keys=True), file=sys.stderr)
+    print(json.dumps({"error": _redacted(info, _MASK)}, sort_keys=True), file=_unmasked(sys.stderr))
 
 
 #: What an option name looks like: ``-x`` or ``--some-name``.
@@ -953,7 +1022,10 @@ def _client(profile: str | None = None) -> Client:
     # so the cycle stays one-way.
     from mandala_computer import Client
 
-    return Client() if profile is None else Client(profile=profile)
+    client = Client() if profile is None else Client(profile=profile)
+    # Before any request: a refusal or a response may repeat the key it sends.
+    _mask(_keys_in_use(client))
+    return client
 
 
 #: The platform's computer id: ``vm-`` and twelve lowercase hex digits.
@@ -1763,7 +1835,7 @@ def _cmd_scp(args: argparse.Namespace) -> int:
                 _die(f"{args.src} exceeds the 64 MiB file-transfer limit", "too_large")
         cleanup_upload_id: str | None = None
         with _client() as client:
-            computer = _resolve(client, target)
+            computer = _resolve_to_change(client, target)
             if resumable and (computer.os == "windows" or looks_windows_guest_path(remote_path)):
                 _die(
                     f"{args.src} exceeds the 64 MiB file-transfer limit; larger uploads "
@@ -1941,7 +2013,10 @@ def _table(header: Sequence[str], rows: Sequence[Sequence[str]]) -> str:
 
 
 def _json(value: Any) -> None:
-    print(json.dumps(value, indent=2, sort_keys=True))
+    # Masked before it is encoded, each string as a whole, and then written
+    # past the mask over stdout: an escape JSON writes inside a string would
+    # hide a key from it, and a short key could match a number.
+    print(json.dumps(_redacted(value, _MASK), indent=2, sort_keys=True), file=_unmasked(sys.stdout))
 
 
 def _webhook_rows(hooks: Sequence[Webhook]) -> str:
@@ -3176,7 +3251,7 @@ def _cmd_move(args: argparse.Namespace) -> int:
         destination = None if args.workspace == "unassigned" else args.workspace
         _api.workspace_move_body(destination)
         with _client() as client:
-            c = _resolve(client, args.target)
+            c = _resolve_to_change(client, args.target)
             c.move_to_workspace(destination)
         if args.json:
             _json(_computer_record(c))
@@ -3190,7 +3265,7 @@ def _cmd_move(args: argparse.Namespace) -> int:
     timeout = _milliseconds("timeout-ms", args.timeout_ms, 900.0)
     poll = _milliseconds("poll-ms", args.poll_ms, 3.0)
     with _client() as client:
-        c = _resolve(client, args.target)
+        c = _resolve_to_change(client, args.target)
         move = c.relocate(
             ram_mb=args.ram_mb, cpu=args.cpu, disk_gb=args.disk_gb, idempotency_key=key
         )
@@ -3692,37 +3767,18 @@ _ALREADY_JSON = "accepted for parity; the record is printed as JSON either way"
 #: The shortest start of a key masked where a text ends: a shorter one is no secret.
 _CUT_KEY_MIN = 4
 
-#: Keys :func:`main` masks in a failure it reports: set before its first
-#: request by a command whose answers or errors may echo what it sent (a
-#: schedule's cron or prompt, which the platform quotes back when it refuses).
-_ERROR_MASK: list[str] = []
-
 
 def _mask_errors(client: Client) -> list[str]:
-    """The keys in use, registered for :func:`main` to mask in any failure."""
-    _ERROR_MASK[:] = _keys_in_use(client)
-    return _ERROR_MASK
+    """The keys in use, registered for :func:`main` to mask in everything it
+    prints. :func:`_client` has registered them already; this returns them."""
+    _mask(_keys_in_use(client))
+    return _MASK
 
 
 def _keys_in_use(client: Client) -> list[str]:
     """The API key this command sends, and the keys its environment holds."""
     bearer = str(getattr(client._t, "_headers", {}).get("Authorization", ""))
-    keys = [bearer.removeprefix("Bearer ")]
-    keys += [os.environ.get(name, "") for name in ("MANDALA_API_KEY", "MANDALA_MODEL_KEY")]
-    return sorted({k for key in keys for k in (key, key.strip()) if k}, key=len, reverse=True)
-
-
-def _redacted(value: Any, keys: Sequence[str]) -> Any:
-    """``value`` with every key in *keys* masked, in each string it holds."""
-    if isinstance(value, str):
-        for key in keys:
-            value = value.replace(key, "[REDACTED]")
-        return value
-    if isinstance(value, Mapping):
-        return {k: _redacted(v, keys) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_redacted(v, keys) for v in value]
-    return value
+    return [bearer.removeprefix("Bearer "), *_env_keys()]
 
 
 def _schedule_state(s: AgentSchedule) -> str:
@@ -4555,7 +4611,7 @@ def _ssh_setup(target: str, key: str | None, *, as_json: bool, no_proof: bool = 
     fingerprint = _openssh.fingerprint(line)
     gw = _openssh.gateway()
     with _client() as client:
-        c = _resolve(client, target)
+        c = _resolve_to_change(client, target)
         # Before anything is registered or switched: an id ssh cannot be
         # handed, or a computer that cannot run SSH, should cost the caller
         # nothing but this read.
@@ -4870,7 +4926,12 @@ def _access_lines(label: str, access: SshAccess) -> list[str]:
 
 def _cmd_ssh_access(args: argparse.Namespace) -> int:
     with _client() as client:
-        c = _resolve(client, args.target)
+        # Only a change needs a complete listing to match a name in.
+        c = (
+            _resolve(client, args.target)
+            if args.state is None
+            else _resolve_to_change(client, args.target)
+        )
         if args.state is None:
             access = c.ssh_access()
         else:
@@ -5326,7 +5387,7 @@ def _cmd_browser_proxy_set(args: argparse.Namespace) -> int:
     _api.browser_proxy_body(proxy)
     key = _sent_key(args)
     with _client() as client:
-        c = _resolve(client, args.target)
+        c = _resolve_to_change(client, args.target)
         if args.credentials is None and not args.no_credentials:
             # The setting is replaced whole, so a change that named no
             # credentials would remove the proxy's, and its upstream would then
@@ -5355,7 +5416,7 @@ def _cmd_browser_proxy_set(args: argparse.Namespace) -> int:
 def _cmd_browser_proxy_clear(args: argparse.Namespace) -> int:
     key = _sent_key(args)
     with _client() as client:
-        c = _resolve(client, args.target).set_browser_proxy(None, idempotency_key=key)
+        c = _resolve_to_change(client, args.target).set_browser_proxy(None, idempotency_key=key)
         if args.wait:
             _wait_for_proxy(c, expect_browser_proxy=False)
     return _proxy_result(args, c, record=True)
@@ -5468,7 +5529,7 @@ def _cmd_egress_proxy_set(args: argparse.Namespace) -> int:
     _api.egress_proxy_body(proxy)
     key = _sent_key(args)
     with _client() as client:
-        c = _resolve(client, args.target)
+        c = _resolve_to_change(client, args.target)
         if args.credentials is None and not args.no_credentials:
             # browser-proxy set's rule: the setting is replaced whole, so read
             # fresh and carry the current id over, but only to the same server,
@@ -5494,7 +5555,7 @@ def _cmd_egress_proxy_set(args: argparse.Namespace) -> int:
 def _cmd_egress_proxy_clear(args: argparse.Namespace) -> int:
     key = _sent_key(args)
     with _client() as client:
-        c = _resolve(client, args.target).set_egress_proxy(None, idempotency_key=key)
+        c = _resolve_to_change(client, args.target).set_egress_proxy(None, idempotency_key=key)
     return _egress_proxy_result(args, c, record=True)
 
 
@@ -5598,8 +5659,26 @@ def _parser() -> _Parser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # The keys the environment holds are masked from the first line printed,
+    # a usage error included: the command line may repeat one (OPL-7062).
+    _MASK.clear()
+    _mask(_env_keys())
+    stdout, stderr = sys.stdout, sys.stderr
+    sys.stdout, sys.stderr = _Masked(stdout), _Masked(stderr)
+    try:
+        return _main(argv)
+    except SystemExit as e:
+        # Printed after this returns, past the masked streams: a refusal's
+        # message, which may quote the command line or a response.
+        if isinstance(e.code, str):
+            e.code = _redacted(e.code, _MASK)
+        raise
+    finally:
+        sys.stdout, sys.stderr = stdout, stderr
+
+
+def _main(argv: list[str] | None) -> int:
     words = list(sys.argv[1:] if argv is None else argv)
-    _ERROR_MASK.clear()
     as_json = False
     # Whether the command takes --idempotency-key, which the recovery line
     # then offers to resend under.
@@ -5644,18 +5723,18 @@ def main(argv: list[str] | None = None) -> int:
         return int(args.fn(args))
     except _Failure as e:
         if not as_json:
-            if _ERROR_MASK and isinstance(e.code, str):
-                e.code = _redacted(e.code, _ERROR_MASK)
             raise
-        _json_failure(_redacted(_error_info(e), _ERROR_MASK))
+        _json_failure(_error_info(e))
         return 1
     except (MandalaError, ValueError, OSError) as e:
         if as_json:
-            _json_failure(_redacted(_error_info(e), _ERROR_MASK))
+            _json_failure(_error_info(e))
         else:
             # The message can be the response's own text: escaped, so a
-            # newline in it cannot forge a recovery line below it.
-            message = _printable(_redacted(str(e), _ERROR_MASK))
+            # newline in it cannot forge a recovery line below it. Masked
+            # before it is escaped, as the stream would miss a key an escape
+            # broke up.
+            message = _printable(_redacted(str(e), _MASK))
             if isinstance(e, APIError):
                 message = _with_status(e, message)
             print(f"{PROG}: {message}", file=sys.stderr)
