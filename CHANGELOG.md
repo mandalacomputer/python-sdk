@@ -9,6 +9,8 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-08
+
 ### Added
 
 - `suspend_not_started(err)` says whether a refused `suspend()` (a 400, 409
@@ -2188,7 +2190,8 @@ No effect on the published surface, listed because it is most of the window.
 - Surface inventory parsing hardened in the same direction, before the scanner
   was retired.
 
-[Unreleased]: https://github.com/mandalacomputer/python-sdk/compare/v0.28.1...HEAD
+[Unreleased]: https://github.com/mandalacomputer/python-sdk/compare/v0.29.0...HEAD
+[0.29.0]: https://github.com/mandalacomputer/python-sdk/compare/v0.28.1...v0.29.0
 [0.28.1]: https://github.com/mandalacomputer/python-sdk/compare/v0.28.0...v0.28.1
 [0.28.0]: https://github.com/mandalacomputer/python-sdk/compare/v0.27.0...v0.28.0
 [0.27.0]: https://github.com/mandalacomputer/python-sdk/compare/v0.26.0...v0.27.0
