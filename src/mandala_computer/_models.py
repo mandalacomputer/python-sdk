@@ -5801,8 +5801,9 @@ class CreditLot:
 
     #: Immutable lot id.
     id: str
-    #: ``plan_grant``, ``admin_grant``, ``topup`` or ``adjust``. An open set:
-    #: show one this client does not know.
+    #: ``plan_grant``, ``trial_grant`` (a trial's AI credit grant),
+    #: ``admin_grant``, ``topup`` or ``adjust``. An open set: show one this
+    #: client does not know.
     kind: str
     #: What the lot was issued with, in micros (1,000,000 = $1).
     amount_micros: int

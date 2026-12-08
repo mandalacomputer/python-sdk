@@ -564,6 +564,33 @@ whatever had not been written to disk.
 `restart()` is refused with `ConflictError` while a session is saved, since it
 would have to guess which of those two you meant. Start it or stop it first.
 
+A refused `suspend()` says whether this attempt got as far as saving.
+`suspend_not_started(err)` is `True` when the platform refused this call before
+it paused or saved anything, so the same keyed call can be sent again later (a
+503 for lack of disk space, for example). It says nothing about the computer's
+current state: a computer that was already suspended keeps its saved session
+even when a later suspend is refused this way. When it is `False`, this call
+may have saved a session. Either way, `refresh()` before `stop()` or
+`restart()`: a stop discards a saved session.
+
+```python
+from mandala_computer import APIError, suspend_not_started
+
+try:
+    c.suspend()
+except APIError as err:
+    if not suspend_not_started(err):
+        c.refresh()  # this call may have saved a session; do not stop() it blind
+    raise
+```
+
+Whatever `suspend_not_started(err)` says, read the computer before any
+destructive lifecycle action such as `stop()` or `restart()`.
+
+Only a `ConflictError` with `reason` `contention` clears on its own. With
+`unsupported` (a session its secrets never reached) it needs a stop and a
+start, and with no `reason` it is unclassified.
+
 **A computer can suspend without you asking.** Its host puts down anything
 nobody has used for the host's idle window — 30 minutes by default. Input,
 `exec()`, file transfers and `set_clipboard()` all count as use and resume it

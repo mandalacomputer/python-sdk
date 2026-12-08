@@ -78,6 +78,7 @@ from ._exceptions import (
     RateLimitError,
     TimeoutError,
     _is_transient_for_poll,
+    _mark_clipboard_write_busy,
     _UploadTooLargeError,
     top_up_link,
 )
@@ -2974,10 +2975,31 @@ class Computer(ComputerFields):
         of booting. :meth:`stop` discards it and leaves an ordinary stopped
         computer.
 
-        The computer must be running. Raises
-        :class:`~mandala_computer.ConflictError` for the states that clear on their
-        own — a capture or a clone reading the disk, a migration in flight, or
-        somebody driving the guest at that moment.
+        The computer must be running; a stopped one is refused with
+        :class:`~mandala_computer.ConflictError` and ``reason``
+        ``unavailable``.
+
+        NOT EVERY :class:`~mandala_computer.ConflictError` HERE CLEARS ON ITS
+        OWN. Only ``reason`` ``contention`` does — a capture or a clone reading
+        the disk, a migration in flight, somebody driving the guest at that
+        moment, or secrets still on their way to it. ``unsupported`` does not:
+        a session its secrets were never delivered to needs a :meth:`stop` and
+        a :meth:`start` (or, when its host cannot read its process, a repair by
+        support). A 409 with no ``reason`` is unclassified — for a computer
+        holding secrets, its guest did not say whether they reached this boot
+        — and waiting does not clear it either.
+
+        A :class:`~mandala_computer.UnavailableError` (503) can be the host
+        lacking the disk space to save this computer's memory while keeping its
+        own reserve free.
+
+        :func:`~mandala_computer.suspend_not_started` says whether a refusal
+        (400, 409 or 503) came before this call paused or saved anything: then
+        the same keyed call may be sent again later. It says nothing about the
+        computer's current state (one that was already suspended still holds
+        its saved session). Whatever it says, :meth:`refresh` before
+        :meth:`stop`, :meth:`restart` or any other destructive lifecycle
+        action, because :meth:`stop` discards a saved session.
         """
         resp = self._t.request(
             "POST",
@@ -5933,14 +5955,27 @@ class Computer(ComputerFields):
         ``wl-clipboard`` on Wayland; see :meth:`clipboard`), and the refusal
         names it.
 
+        One 503 here is worth sending again: ``reason`` ``contention`` with a
+        :attr:`~mandala_computer.APIError.retry_after`, when the host was
+        already holding as much guest-agent output as it has room for and
+        could not read the guest's answer. It clears in about a second. The
+        text may already be on the clipboard, and sending the same text again
+        after the wait is safe, so :func:`~mandala_computer.is_transient`
+        answers ``True`` for it. Any other 503 to this write is an unknown
+        outcome, as for every change.
+
         Windows guests are served through the signed-in account's desktop
         session, as :meth:`clipboard` describes, with the same two 409s.
         """
-        self._t.json_object(
-            "PUT",
-            _api.computer_action(self.id, "clipboard"),
-            json=_api.clipboard_body(text),
-        )
+        try:
+            self._t.json_object(
+                "PUT",
+                _api.computer_action(self.id, "clipboard"),
+                json=_api.clipboard_body(text),
+            )
+        except APIError as exc:
+            _mark_clipboard_write_busy(exc)
+            raise
 
     # --- snapshots ------------------------------------------------------
 

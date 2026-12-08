@@ -42,6 +42,7 @@ __all__ = [
     "TimeoutError",
     "UnavailableError",
     "is_transient",
+    "suspend_not_started",
 ]
 
 
@@ -281,6 +282,15 @@ class APIError(MandalaError):
     #: carried out. :func:`is_transient` reads it for the one 503 it would
     #: otherwise call safe to send again on a change (OPL-6094).
     _redirected: bool = False
+    #: Set only by ``set_clipboard``, on a ``503`` whose body says ``reason:
+    #: "contention"`` at the top: the host's guest-agent reply pool was full, so
+    #: the write's answer could not be read. The platform documents that it
+    #: clears in about a second and that sending the same text again is safe,
+    #: so :func:`is_transient` answers ``True`` for it. A mark set by the one
+    #: route that knows it, because an error does not carry the path it
+    #: answered, and the same 503 on other routes (a synchronous exec) is not
+    #: safe to send again.
+    _clipboard_write_busy: bool = False
     #: ``"unavailable"`` on an exec that asked for ``retain_output`` and failed
     #: with no retained result published. ``None`` on every other error.
     retained_output: str | None = None
@@ -1378,6 +1388,13 @@ def is_transient(err: BaseException) -> bool:
       the platform sends ``draining`` only on the calls that start an agent
       run, and this relies on that, as it relies on ``contention`` and
       ``starting`` being meant.
+    * :class:`UnavailableError` FROM ``set_clipboard`` WITH ``reason``
+      ``contention`` — the host could not hold the guest's answer just then.
+      The platform says it clears in about a second, to send it again after
+      :attr:`~APIError.retry_after`, and that sending the same text again is
+      safe even if the first write landed. Only that route: the same 503 on a
+      synchronous command is not safe to send again, and the word must be at
+      the top of the body, on an answer not reached through a redirect.
     * :class:`ConnectionError` — the request never left
 
     One 409 used to escape that first bullet, and this predicate could not be
@@ -1511,6 +1528,10 @@ def is_transient(err: BaseException) -> bool:
     # unknown outcome — which this one, by the platform's own word, is not.
     if _refused_while_draining(err):
         return True
+    # A clipboard write whose answer the host had no room to read: the
+    # platform says resending the same text is safe (see ``set_clipboard``).
+    if isinstance(err, APIError) and err._clipboard_write_busy:
+        return True
     if isinstance(err, UnavailableError):
         # A 503 on a change is an UNKNOWN outcome, not a refusal: the platform
         # answers a failure after the request was sent the same way. Only a
@@ -1584,6 +1605,63 @@ def _refused_while_draining(err: BaseException) -> bool:
     if not isinstance(body.get("error"), str):
         return False
     return not any(field in body for field in _RUN_ACCOUNT_FIELDS)
+
+
+def _mark_clipboard_write_busy(err: APIError) -> None:
+    """Mark a ``set_clipboard`` refusal the platform says to send again.
+
+    A ``503`` whose body says ``reason: "contention"`` at the top, beside a
+    string ``error``, on an answer not reached through a redirect: the host
+    was already holding as much guest-agent output as it has room for, so the
+    write's confirmation could not be read. Called only by ``set_clipboard``,
+    because nothing on the error names the route, and the same answer from a
+    synchronous command is not safe to replay.
+    """
+    if err.status != 503 or err._redirected:
+        return
+    body = err.body
+    if not isinstance(body, dict) or body.get("reason") != "contention":
+        return
+    if not isinstance(body.get("error"), str):
+        return
+    err._clipboard_write_busy = True
+
+
+#: The one value of a suspend refusal's ``suspend_outcome`` this version knows.
+_SUSPEND_NOT_STARTED = "not_started"
+
+
+def suspend_not_started(err: BaseException) -> bool:
+    """Whether a refused ``suspend()`` was refused before it began saving.
+
+    The platform puts ``suspend_outcome: "not_started"`` on a suspend refusal
+    (a ``400``, ``409`` or ``503``) made before this suspend attempt paused or
+    saved anything: the same call may be sent again, under the same
+    idempotency key, once whatever refused it has cleared (a ``503`` for disk
+    space, for example, after a while). It says nothing about the computer's
+    current state: a computer that was already suspended keeps its saved
+    session even when a later suspend is refused this way.
+
+    ``False`` means the field is absent, and then this call may have saved a
+    session. Whatever this returns, read the computer
+    (:meth:`~mandala_computer.Computer.refresh`) before
+    :meth:`~mandala_computer.Computer.stop`,
+    :meth:`~mandala_computer.Computer.restart` or any other destructive
+    lifecycle action: a stop discards a saved session. The status alone does
+    not say whether saving began.
+
+    Read from the top of the body only, and never on an answer reached
+    through a redirect, which answers another request than the one sent.
+    :func:`is_transient` is unchanged by it: it still answers ``False`` for a
+    ``503`` to a change, and whether to send the suspend again is the
+    caller's decision.
+    """
+    if not isinstance(err, APIError) or err.status not in (400, 409, 503):
+        return False
+    if err._redirected:
+        return False
+    body = err.body
+    return isinstance(body, dict) and body.get("suspend_outcome") == _SUSPEND_NOT_STARTED
 
 
 #: The 409 ``code`` values a wait gives up on at once, whatever else the body

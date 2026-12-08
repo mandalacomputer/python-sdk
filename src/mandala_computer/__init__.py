@@ -121,6 +121,7 @@ from ._exceptions import (
     TimeoutError,
     UnavailableError,
     is_transient,
+    suspend_not_started,
 )
 from ._executions import ExecutionMetadata, ExecutionOutput
 from ._models import (
@@ -473,6 +474,7 @@ __all__ = [
     "WorkspaceMember",
     "__version__",
     "is_transient",
+    "suspend_not_started",
     "verify",
 ]
 
