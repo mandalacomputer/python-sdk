@@ -9,6 +9,26 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+### Added
+
+- `suspend_not_started(err)` says whether a refused `suspend()` (a 400, 409
+  or 503) carried `suspend_outcome: "not_started"`: nothing was paused or
+  saved, and the same call may be sent again later. Without it a session may
+  already be saved, so read the computer before `stop()`, which discards it.
+
+### Fixed
+
+- `is_transient()` answers `True` for `set_clipboard()`'s 503 with `reason`
+  `contention`, which the platform says clears in about a second and is safe
+  to send again with the same text after `retry_after`. Other 503s to a
+  change, including the same answer to a synchronous command, are unchanged.
+- `suspend()` no longer says every `ConflictError` clears on its own: only
+  `reason` `contention` does; `unsupported` needs a stop and a start, and a
+  409 with no reason is unclassified. It now documents the 503 refused for
+  lack of disk space to save the session.
+- `CreditLot.kind` documents `trial_grant`, the kind of a trial's AI credit
+  grant.
+
 ## [0.28.1] - 2026-12-07
 
 ### Fixed
