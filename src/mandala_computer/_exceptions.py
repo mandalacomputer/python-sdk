@@ -1635,17 +1635,20 @@ def suspend_not_started(err: BaseException) -> bool:
     """Whether a refused ``suspend()`` was refused before it began saving.
 
     The platform puts ``suspend_outcome: "not_started"`` on a suspend refusal
-    (a ``400``, ``409`` or ``503``) made before anything was paused or saved:
-    the computer keeps running, and the same call may be sent again, under the
-    same idempotency key, once whatever refused it has cleared (a ``503`` for
-    disk space, for example, after a while).
+    (a ``400``, ``409`` or ``503``) made before this suspend attempt paused or
+    saved anything: the same call may be sent again, under the same
+    idempotency key, once whatever refused it has cleared (a ``503`` for disk
+    space, for example, after a while). It says nothing about the computer's
+    current state: a computer that was already suspended keeps its saved
+    session even when a later suspend is refused this way.
 
-    ``False`` means the field is absent, and then the platform says a session
-    may already have been saved. Read the computer
+    ``False`` means the field is absent, and then this call may have saved a
+    session. Whatever this returns, read the computer
     (:meth:`~mandala_computer.Computer.refresh`) before
     :meth:`~mandala_computer.Computer.stop`,
-    :meth:`~mandala_computer.Computer.restart` or any other lifecycle action:
-    a stop discards a saved session. The status alone does not say whether saving began.
+    :meth:`~mandala_computer.Computer.restart` or any other destructive
+    lifecycle action: a stop discards a saved session. The status alone does
+    not say whether saving began.
 
     Read from the top of the body only, and never on an answer reached
     through a redirect, which answers another request than the one sent.

@@ -12,9 +12,11 @@ This is the summary you read to decide whether to upgrade.
 ### Added
 
 - `suspend_not_started(err)` says whether a refused `suspend()` (a 400, 409
-  or 503) carried `suspend_outcome: "not_started"`: nothing was paused or
-  saved, and the same call may be sent again later. Without it a session may
-  already be saved, so read the computer before `stop()`, which discards it.
+  or 503) carried `suspend_outcome: "not_started"`: this call paused or saved
+  nothing, and the same keyed call may be sent again later. It does not say
+  the computer is running (one already suspended keeps its session), so
+  whatever it says, read the computer before `stop()`, which discards a saved
+  session.
 
 ### Fixed
 

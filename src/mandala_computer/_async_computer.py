@@ -352,11 +352,12 @@ class AsyncComputer(ComputerFields):
         own reserve free.
 
         :func:`~mandala_computer.suspend_not_started` says whether a refusal
-        (400, 409 or 503) came before anything was paused or saved: then the
-        computer keeps running and the same call may be sent again later.
-        Without it, a session may already have been saved: :meth:`refresh`
-        before any other lifecycle action, because :meth:`stop` discards a
-        saved session.
+        (400, 409 or 503) came before this call paused or saved anything: then
+        the same keyed call may be sent again later. It says nothing about the
+        computer's current state (one that was already suspended still holds
+        its saved session). Whatever it says, :meth:`refresh` before
+        :meth:`stop`, :meth:`restart` or any other destructive lifecycle
+        action, because :meth:`stop` discards a saved session.
         """
         resp = await self._t.request(
             "POST",

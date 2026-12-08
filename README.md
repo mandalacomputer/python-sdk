@@ -564,11 +564,13 @@ whatever had not been written to disk.
 `restart()` is refused with `ConflictError` while a session is saved, since it
 would have to guess which of those two you meant. Start it or stop it first.
 
-A refused `suspend()` says whether it got as far as saving.
-`suspend_not_started(err)` is `True` when the platform refused it before
-anything was paused or saved: the computer keeps running and the same call can
-be sent again later (a 503 for lack of disk space, for example). When it is
-`False`, a session may already be on disk, so `refresh()` before `stop()` or
+A refused `suspend()` says whether this attempt got as far as saving.
+`suspend_not_started(err)` is `True` when the platform refused this call before
+it paused or saved anything, so the same keyed call can be sent again later (a
+503 for lack of disk space, for example). It says nothing about the computer's
+current state: a computer that was already suspended keeps its saved session
+even when a later suspend is refused this way. When it is `False`, this call
+may have saved a session. Either way, `refresh()` before `stop()` or
 `restart()`: a stop discards a saved session.
 
 ```python
@@ -578,9 +580,12 @@ try:
     c.suspend()
 except APIError as err:
     if not suspend_not_started(err):
-        c.refresh()  # it may be suspended now; do not stop() it blind
+        c.refresh()  # this call may have saved a session; do not stop() it blind
     raise
 ```
+
+Whatever `suspend_not_started(err)` says, read the computer before any
+destructive lifecycle action such as `stop()` or `restart()`.
 
 Only a `ConflictError` with `reason` `contention` clears on its own. With
 `unsupported` (a session its secrets never reached) it needs a stop and a
