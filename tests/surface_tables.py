@@ -40,6 +40,8 @@ ALLOWED = {
     ("GET", "builds/:id/events"),
     ("GET", "sizes"),
     ("GET", "account"),
+    ("GET", "account/policy"),
+    ("PATCH", "account/policy"),
     ("GET", "computers"),
     ("POST", "computers"),
     ("GET", "computers/:id"),
@@ -238,6 +240,8 @@ PARAMETERS: dict[str, set[str]] = {
     "GET builds/:id/events": set(),
     "GET sizes": set(),
     "GET account": set(),
+    "GET account/policy": set(),
+    "PATCH account/policy": {"body:disable_agent", "body:disable_snapshot_schedules"},
     # `state` is the control plane's own record of whether a computer exists,
     # not a question any one hypervisor could answer — it is read here and
     # stripped before the forward, on the same footing as `allow_partial`. It is

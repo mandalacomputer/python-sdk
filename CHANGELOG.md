@@ -9,6 +9,12 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+### Added
+
+- The surface tables list the account policy read and write
+  (`GET` and `PATCH /account/policy`). Neither is wrapped yet; send them
+  directly until a release does.
+
 ## [0.29.0] - 2026-12-08
 
 ### Added
