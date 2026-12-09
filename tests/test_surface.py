@@ -79,6 +79,11 @@ UNIMPLEMENTED = {
     # obligation with no user. The TypeScript SDK leaves it out for the same
     # reason, in the same set.
     ("POST", "chat/completions"),
+    # The account's policy switches, new on the platform. Not wrapped yet: an
+    # owner sets them in the dashboard, and a caller who needs them from code
+    # can send the request directly until a release wraps them.
+    ("GET", "account/policy"),
+    ("PATCH", "account/policy"),
 }
 
 # Parameters the SDK does not yet send or deliberately omits.
