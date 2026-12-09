@@ -1997,6 +1997,28 @@ class ComputerFields:
         return BrowserProxy.from_api(self._data.get("browser_proxy"), f"computer {self.id}")
 
     @property
+    def disk_encrypted(self) -> bool | None:
+        """Whether this computer's disk is stored on encrypted storage.
+
+        * ``True`` — the host holding the disk has verified that everything it
+          stores computer disks on is encrypted at rest.
+        * ``False`` — it is not, or the host does not report it.
+        * ``None`` — the platform could not ask the host (it was unreachable),
+          the response was written before the computer was read back, or the
+          platform predates the field. Never folded into ``False``.
+
+        Read-only: where a computer is stored is not something you set.
+        Encryption at rest protects a disk on powered-off or removed drives,
+        not from the running host.
+        """
+        said = _wire(self._data, "disk_encrypted")
+        if said is _Wire.TRUE:
+            return True
+        if said is _Wire.FALSE:
+            return False
+        return None
+
+    @property
     def browser_proxy_pending(self) -> bool:
         """Whether this running computer's browsers are still waiting for its
         :attr:`browser_proxy` — just after a create, a start or a change — or
