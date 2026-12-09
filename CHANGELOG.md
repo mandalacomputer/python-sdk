@@ -14,6 +14,12 @@ This is the summary you read to decide whether to upgrade.
 - The surface tables list the account policy read and write
   (`GET` and `PATCH /account/policy`) and its `require_mfa` switch. Neither is wrapped yet; send them
   directly until a release does.
+- `Computer.disk_encrypted`: whether the computer's disk is on encrypted
+  storage. `True` or `False` as the platform reports it, and `None` when it
+  could not say (the computer's host was not reachable, or an older platform).
+  An account can require that its computers are stored only on encrypted
+  storage; a create, clone, restore, build or move that cannot meet that is
+  refused with `code` `store_not_encrypted`.
 
 ## [0.29.0] - 2026-12-08
 
