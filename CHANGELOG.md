@@ -9,6 +9,12 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+### Added
+
+- The surface tables list the account closure read and cancel
+  (`GET /account/closure` and `POST /account/closure/cancel`). Neither is
+  wrapped yet; send them directly until a release does.
+
 ## [0.30.0] - 2026-12-10
 
 ### Added

@@ -44,6 +44,8 @@ ALLOWED = {
     ("PATCH", "account/policy"),
     ("GET", "account/audit"),
     ("GET", "account/audit/export"),
+    ("GET", "account/closure"),
+    ("POST", "account/closure/cancel"),
     ("GET", "computers"),
     ("POST", "computers"),
     ("GET", "computers/:id"),
@@ -266,6 +268,8 @@ PARAMETERS: dict[str, set[str]] = {
         "query:target",
         "query:to",
     },
+    "GET account/closure": set(),
+    "POST account/closure/cancel": set(),
     # `state` is the control plane's own record of whether a computer exists,
     # not a question any one hypervisor could answer — it is read here and
     # stripped before the forward, on the same footing as `allow_partial`. It is
