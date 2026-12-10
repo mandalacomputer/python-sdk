@@ -68,6 +68,34 @@ BASE = "https://api.test/api/v1"
 # difference makes the gap a number that has to be edited down deliberately, and
 # makes a route added upstream show up here as a failing test rather than as a
 # feature nobody noticed.
+#: One page of ``GET account/audit``.
+AUDIT_LOG_PAGE = {
+    "entries": [
+        {
+            "id": "aud_1042",
+            "time": "2026-12-08T14:03:11.204Z",
+            "action": "computer.start",
+            "target": "vm-3f9a1c2e",
+            "result": "ok",
+            "actor": {
+                "type": "user",
+                "id": "usr-6b1e0c4d8a2f9e73",
+                "email": "dev@example.com",
+                "role": "member",
+                "via": "api-key",
+                "key_id": "key-8c2d4e6f0a1b",
+                "operator": None,
+                "ip": "203.0.113.24",
+            },
+            "detail": None,
+        }
+    ],
+    "next_cursor": None,
+    "complete": True,
+    "gaps": [],
+    "retention_days": 90,
+}
+
 UNIMPLEMENTED = {
     # The OpenAI-shaped door onto the agent loop, which `POST
     # computers/:id/agent` is the front of and this SDK does drive.
@@ -84,11 +112,6 @@ UNIMPLEMENTED = {
     # can send the request directly until a release wraps them.
     ("GET", "account/policy"),
     ("PATCH", "account/policy"),
-    # The account's audit log (platform OPL-7136): owner-only reads of who did
-    # what on the account, and its export. Not wrapped yet; reachable with a
-    # plain authenticated GET.
-    ("GET", "account/audit"),
-    ("GET", "account/audit/export"),
 }
 
 # Parameters the SDK does not yet send or deliberately omits.
@@ -944,6 +967,18 @@ def api_handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json=HOLDINGS if "/computers/" in path else [SNAPSHOT])
     if path.endswith("/account"):
         return httpx.Response(200, json=account_report())
+    if path.endswith("/account/audit"):
+        return httpx.Response(200, json=AUDIT_LOG_PAGE)
+    if path.endswith("/account/audit/export"):
+        jsonl = request.url.params.get("format") == "jsonl"
+        return httpx.Response(
+            200,
+            content=b'{"id":"aud_1"}\n' if jsonl else b"id,time\r\n",
+            headers={
+                "content-type": "application/x-ndjson" if jsonl else "text/csv; charset=utf-8",
+                "x-audit-complete": "true",
+            },
+        )
     if path.endswith("/usage"):
         return httpx.Response(200, json=USAGE)
     if path.endswith("/credits"):
@@ -1275,6 +1310,28 @@ def exercise_everything(client: mc.Client) -> None:
     c.wait_for_move()
     client.moves.list()
     client.account.read()
+    # The audit log (OPL-7140): a bare page, then every filter and paging
+    # parameter; the export in its default format, then every one it takes.
+    client.account.audit_log.list()
+    client.account.audit_log.list(
+        since=datetime(2026, 12, 1, tzinfo=timezone.utc),
+        until="2026-12-09",
+        actor="dev@example.com",
+        action="computer.*",
+        target="vm-1",
+        cursor="c1",
+        limit=10,
+    )
+    client.account.audit_log.export()
+    client.account.audit_log.export(
+        from_="2026-12-01",
+        to=datetime(2026, 12, 9, tzinfo=timezone.utc),
+        actor="usr-1",
+        action="api_key.revoked",
+        target="key-1",
+        cursor="c2",
+        format="jsonl",
+    )
     # Both bounds, because a call that names neither cannot show the parameter
     # sweep that this SDK can send either.
     client.usage.read()
@@ -1700,6 +1757,26 @@ async def exercise_everything_async(client: mc.AsyncClient) -> None:
     await c.wait_for_move()
     await client.moves.list()
     await client.account.read()
+    await client.account.audit_log.list()
+    await client.account.audit_log.list(
+        since="2026-12-01T00:00:00Z",
+        until="2026-12-09",
+        actor="dev@example.com",
+        action="computer.*",
+        target="vm-1",
+        cursor="c1",
+        limit=10,
+    )
+    await client.account.audit_log.export()
+    await client.account.audit_log.export(
+        since="2026-12-01",
+        until="2026-12-09",
+        actor="usr-1",
+        action="api_key.revoked",
+        target="key-1",
+        cursor="c2",
+        format="jsonl",
+    )
     await client.usage.read()
     await client.usage.read(
         since=datetime(2026, 8, 1, tzinfo=timezone.utc), until="2026-08-22T00:00:00Z"

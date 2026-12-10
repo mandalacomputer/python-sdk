@@ -3955,6 +3955,62 @@ not a check of host capacity. Read again for a fresh observation. Both clients
 use their existing transport and context-manager lifetimes; cancelling the async
 read cancels its transport request.
 
+### Audit log
+
+`client.account.audit_log` reads the account's audit log: who did what on the
+account, newest first, for as many days as `retention_days` says (90).
+Sign-ins, members, API keys and OAuth apps, secrets, workspaces, webhooks,
+public URLs, computer lifecycle, snapshots, schedules, plan changes, and every
+action Mandala staff take on the account. Each entry names the person (id and
+email at the time), how they authenticated, their role, the address it came
+from, the target and the result. Entries never hold content; what a computer
+was asked to do interactively is in its activity history.
+
+Owners only, with an account-wide credential: a member, a viewer, or a key
+confined to a workspace or to computers is refused with
+`PermissionDeniedError`. A log that cannot be read right now is an
+`UnavailableError` (503), never an empty page.
+
+```python
+from datetime import datetime, timedelta, timezone
+
+from mandala_computer import Client
+
+with Client() as client:
+    since = datetime.now(timezone.utc) - timedelta(days=7)
+    cursor = None
+    while True:
+        page = client.account.audit_log.list(since=since, action="computer.*", cursor=cursor)
+        if not page.complete:
+            print("entries are known to be missing:", page.gaps)
+        for e in page.entries:
+            print(e.time, e.actor.email or e.actor.id, e.action, e.target, e.result)
+        cursor = page.next_cursor
+        if cursor is None:
+            break
+```
+
+Filters are `since`/`until` (or `from_`/`to`: an aware `datetime`, an RFC 3339
+timestamp with a zone, a `date`, or a `YYYY-MM-DD` string), `actor` (a user id,
+email, key id or staff `op_…` label), `action` (exact, or a prefix ending in
+`.*`) and `target`; `limit` is 1 to 200 (default 50). A cursor belongs to the
+filters it came back with, so send the same ones with it. Read `complete`
+before relying on an absence: when it is `False`, `gaps` says when entries are
+known to be missing.
+
+`export()` takes the same filters and answers an `AuditLogExport` of up to
+10,000 entries as CSV (the default) or JSON Lines (`format="jsonl"`): the
+`content` bytes, `text`, `next_cursor` for the next batch and `complete`
+(`False` unless the platform said the window is whole). Each export is itself
+recorded on the log. `client.account.audit_log` on `AsyncClient` has the same
+two methods, awaited.
+
+```python
+out = client.account.audit_log.export(since="2026-12-01", format="jsonl")
+with open("audit.jsonl", "wb") as f:
+    f.write(out.content)
+```
+
 ### Who you are, and API keys
 
 `client.account.whoami()` answers who the client's credential is: the person
@@ -5506,6 +5562,7 @@ several names. Where a client has no way to do it, the cell says so with —.
 | The windows after an input action | `{ context: true }` on an input method, e.g. `click(x, y, [], { context: true })` | `context=True` on an input method, e.g. `click(x, y, context=True)` | `context: true` on an input tool | — | — |
 | Public URLs | `publicUrls()`, `createPublicUrl({ port, label, access })`, `updatePublicUrl(urlId, { port, access })`, `deletePublicUrl(urlId)` | `client.public_urls.list(id)`, `.create(id, port, label=…, access=…)`, `.update(id, url_id, port=…, access=…)`, `.delete(id, url_id)`; also handle methods | `list_public_urls`, `create_public_url`, `update_public_url`, `delete_public_url` | `computers urls list`, `create`, `update`, `rm` | — |
 | Credential gateway | `credentialGatewayBindings()`, `createCredentialGatewayBinding({ secretId, origin, pathPrefix, methods, authHeader })`, `deleteCredentialGatewayBinding(bindingId)` | `client.credential_gateway.list(id)`, `.create(id, secret_id=…, origin=…, path_prefix=…, methods=…, auth_header=…)`, `.delete(id, binding_id)`; also handle methods | `list_credential_gateway_bindings`, `create_credential_gateway_binding`, `delete_credential_gateway_binding` | `computers gateway list`, `create`, `rm` | — |
+| Read the account's audit log | `account.auditLog.list({ … })`, `account.auditLog.export({ … })` | `account.audit_log.list(…)`, `account.audit_log.export(…)` | `list_audit_log` | — | — |
 
 ## Design notes
 
