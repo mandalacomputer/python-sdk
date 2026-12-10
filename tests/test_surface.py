@@ -112,6 +112,12 @@ UNIMPLEMENTED = {
     # can send the request directly until a release wraps them.
     ("GET", "account/policy"),
     ("PATCH", "account/policy"),
+    # A pending account closure, new on the platform: whether one is scheduled,
+    # and its cancellation. Not wrapped yet: an owner asks for a closure and
+    # cancels it in the dashboard, and a caller who needs the read or the cancel
+    # from code can send the request directly until a release wraps them.
+    ("GET", "account/closure"),
+    ("POST", "account/closure/cancel"),
 }
 
 # Parameters the SDK does not yet send or deliberately omits.
