@@ -1797,8 +1797,8 @@ class Sizes:
 AUDIT_LOG_DOC = """The account's audit log: who did what on the account, newest first.
 
     Sign-ins, members, API keys and OAuth apps, secrets, workspaces, webhooks,
-    public URLs, computer lifecycle, snapshots, schedules, plan changes, and
-    every action Mandala staff take on the account, kept for
+    public URLs, computer lifecycle, snapshots, schedules, plan changes, account
+    policy changes, and every action Mandala staff take on the account, kept for
     :attr:`~mandala_computer.AuditLogPage.retention_days` days.
 
     OWNERS ONLY, WITH AN ACCOUNT-WIDE CREDENTIAL. A member or viewer is refused
