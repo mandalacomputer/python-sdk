@@ -96,6 +96,15 @@ AUDIT_LOG_PAGE = {
     "retention_days": 90,
 }
 
+#: ``GET account/closure`` for an account an owner has asked to close.
+ACCOUNT_CLOSURE = {
+    "status": "scheduled",
+    "requested_at": "2026-12-10T14:05:00.000Z",
+    "requested_by": "owner@example.com",
+    "purge_at": "2026-12-17T14:05:00.000Z",
+    "cancellable": True,
+}
+
 UNIMPLEMENTED = {
     # The OpenAI-shaped door onto the agent loop, which `POST
     # computers/:id/agent` is the front of and this SDK does drive.
@@ -112,12 +121,6 @@ UNIMPLEMENTED = {
     # can send the request directly until a release wraps them.
     ("GET", "account/policy"),
     ("PATCH", "account/policy"),
-    # A pending account closure, new on the platform: whether one is scheduled,
-    # and its cancellation. Not wrapped yet: an owner asks for a closure and
-    # cancels it in the dashboard, and a caller who needs the read or the cancel
-    # from code can send the request directly until a release wraps them.
-    ("GET", "account/closure"),
-    ("POST", "account/closure/cancel"),
 }
 
 # Parameters the SDK does not yet send or deliberately omits.
@@ -975,6 +978,16 @@ def api_handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json=account_report())
     if path.endswith("/account/audit"):
         return httpx.Response(200, json=AUDIT_LOG_PAGE)
+    # The read and the cancel answer different shapes: only the cancel says
+    # what became of renewal.
+    if path.endswith("/account/closure"):
+        return httpx.Response(200, json=ACCOUNT_CLOSURE)
+    if path.endswith("/account/closure/cancel"):
+        return httpx.Response(
+            200,
+            json={**ACCOUNT_CLOSURE, "status": "none", "cancellable": False, "renewal": "restored"}
+            | dict.fromkeys(("requested_at", "requested_by", "purge_at")),
+        )
     if path.endswith("/account/audit/export"):
         jsonl = request.url.params.get("format") == "jsonl"
         return httpx.Response(
@@ -1316,6 +1329,10 @@ def exercise_everything(client: mc.Client) -> None:
     c.wait_for_move()
     client.moves.list()
     client.account.read()
+    # A pending closure (OPL-7187): the read, and the cancel. Neither takes a
+    # parameter or a body.
+    client.account.closure()
+    client.account.cancel_closure()
     # The audit log (OPL-7140): a bare page, then every filter and paging
     # parameter; the export in its default format, then every one it takes.
     client.account.audit_log.list()
@@ -1763,6 +1780,8 @@ async def exercise_everything_async(client: mc.AsyncClient) -> None:
     await c.wait_for_move()
     await client.moves.list()
     await client.account.read()
+    await client.account.closure()
+    await client.account.cancel_closure()
     await client.account.audit_log.list()
     await client.account.audit_log.list(
         since="2026-12-01T00:00:00Z",

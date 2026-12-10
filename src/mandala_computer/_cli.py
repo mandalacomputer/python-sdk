@@ -170,6 +170,7 @@ from ._exceptions import (
     UnavailableError,
 )
 from ._models import (
+    AccountClosure,
     ApiKey,
     BrowserProxyArgs,
     EgressProxyArgs,
@@ -2870,6 +2871,114 @@ def _cmd_whoami(args: argparse.Namespace) -> int:
             f"{PROG}: this account is suspended; other commands will be refused.", file=sys.stderr
         )
     return 0
+
+
+def _closure_lines(c: AccountClosure) -> list[str]:
+    """``closure get``: where the account's closure stands, in words."""
+    if c.status == "none":
+        return ["Account closure: none. The account is not scheduled to be closed."]
+    by = f" by {c.requested_by}" if c.requested_by else ""
+    requested = f"Requested: {c.requested_at or 'time not reported'}{by}"
+    deletion = f"Deletion: {c.purge_at or 'time not reported'}"
+    if c.status == "scheduled":
+        lines = [
+            (
+                "Account closure: scheduled. The account and everything in it will be "
+                "deleted unless an owner cancels first."
+            ),
+            requested,
+            deletion,
+            f"Cancel: {PROG} closure cancel, or the dashboard, until the deletion starts."
+            if c.cancellable
+            else "Cancel: not possible now.",
+        ]
+    elif c.status == "in_progress":
+        lines = [
+            "Account closure: in progress. The deletion has started and cannot be cancelled.",
+            requested,
+            deletion,
+        ]
+    else:
+        # A status this CLI does not know is shown as sent, never as "none".
+        how = f"{PROG} closure cancel, or the dashboard" if c.cancellable else "not possible now"
+        lines = [f"Account closure: {c.status}", requested, deletion, f"Cancel: {how}."]
+    # Each line escaped on its own: an address holding a newline must not start one.
+    return [_printable(line) for line in lines]
+
+
+#: ``closure cancel``: what became of the subscription's renewal, in words.
+_CLOSURE_RENEWAL = {
+    "restored": "Subscription: renewal is back on. The closure request had stopped it.",
+    "pending": (
+        "Subscription: renewal is being turned back on. The Billing page shows when it is done."
+    ),
+    "ended": (
+        "Subscription: it ended while the closure was scheduled, so there was no renewal "
+        "to turn back on. Choose a plan to continue."
+    ),
+    "unchanged": (
+        "Subscription: unchanged. The closure request had not changed renewal, "
+        "so billing is as it was."
+    ),
+}
+
+
+def _cmd_closure_get(args: argparse.Namespace) -> int:
+    with _client() as client:
+        closure = client.account.closure()
+    if args.json:
+        _json(closure.raw)
+    else:
+        print("\n".join(_closure_lines(closure)))
+    return 0
+
+
+def _cmd_closure_cancel(args: argparse.Namespace) -> int:
+    with _client() as client:
+        cancelled = client.account.cancel_closure()
+    if args.json:
+        _json(cancelled.raw)
+    else:
+        print("Closure cancelled. The account is kept, and nothing in it was deleted.")
+        print(
+            _printable(
+                _CLOSURE_RENEWAL.get(
+                    cancelled.renewal, f"Subscription renewal: {cancelled.renewal}"
+                )
+            )
+        )
+    return 0
+
+
+def _closure_parser(sub: Any) -> None:
+    closure = sub.add_parser(
+        "closure",
+        help=(
+            "whether the account is scheduled to be closed, and cancelling that; "
+            "a closure is asked for in the dashboard only"
+        ),
+    )
+    verbs = closure.add_subparsers(dest="verb", required=True)
+    get = verbs.add_parser(
+        "get",
+        help=(
+            "whether the account is scheduled to be closed, and when it would be deleted; "
+            "needs an owner's account-wide key"
+        ),
+    )
+    get.add_argument("--json", action="store_true", help="the closure as JSON")
+    get.set_defaults(fn=_cmd_closure_get)
+    cancel = verbs.add_parser(
+        "cancel",
+        help=(
+            "cancel a scheduled closure, so the account is kept, and say what became of "
+            "the subscription's renewal; needs an owner's account-wide key"
+        ),
+    )
+    cancel.add_argument(
+        "--json", action="store_true", help="the cancelled closure, with renewal, as JSON"
+    )
+    cancel.set_defaults(fn=_cmd_closure_cancel)
 
 
 def _cmd_api_keys_list(args: argparse.Namespace) -> int:
@@ -5700,6 +5809,7 @@ def _parser() -> _Parser:
     _webhooks_parser(sub)
     _secrets_parser(sub)
     _keys_parsers(sub)
+    _closure_parser(sub)
     _operations_parser(sub)
     _moves_parsers(sub)
     _workspaces_parser(sub)

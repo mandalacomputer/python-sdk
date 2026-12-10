@@ -11,9 +11,32 @@ This is the summary you read to decide whether to upgrade.
 
 ### Added
 
-- The surface tables list the account closure read and cancel
-  (`GET /account/closure` and `POST /account/closure/cancel`). Neither is
-  wrapped yet; send them directly until a release does.
+- `client.account.closure()` and `client.account.cancel_closure()` (and the
+  same on `AsyncClient`): whether an owner has asked for the account to be
+  closed and when it will be deleted (`status`, `requested_at`,
+  `requested_by`, `purge_at`, `cancellable`), and the cancellation, whose
+  answer adds `renewal`: what became of the subscription's renewal. Owners
+  only, with an account-wide credential. The refusals keep their classes and
+  carry the platform's `code`: `NotFoundError` with
+  `ACCOUNT_CLOSURE_DISABLED` or `ACCOUNT_CLOSURE_NOT_REQUESTED`,
+  `ConflictError` with `ACCOUNT_CLOSURE_IN_PROGRESS`, and `UnavailableError`
+  when the cancellation could not be recorded. An answer that cannot be read
+  is refused rather than guessed, and the cancel is never sent twice. There is
+  no call that asks for a closure: an owner does that in the dashboard. New
+  frozen models `AccountClosure` and `AccountClosureCancelled`.
+- `mandala-py closure get` and `mandala-py closure cancel`: the same two calls
+  from the CLI. The cancel says what it did, with the renewal outcome in
+  words; `--json` prints the platform's record.
+
+### Changed
+
+- The audit log's descriptions (README and doc strings) now cover what the
+  platform has added to the log: an account closure being requested,
+  cancelled or started (`account.closure_requested`,
+  `account.closure_cancelled`, `account.closure_started`), and artifacts and
+  retained results the platform removed early from a full store
+  (`result.evicted`). They also say that an entry the platform wrote on its
+  own has a `system` actor and names no person. No behaviour change.
 
 ## [0.30.0] - 2026-12-10
 

@@ -296,6 +296,46 @@ async def test_a_page_that_cannot_be_read_is_refused(data: dict[str, Any], messa
         await call(page(data), False, "list")
 
 
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_an_entry_the_platform_wrote_has_a_system_actor_and_no_person(
+    asynchronous: bool,
+) -> None:
+    evicted = {
+        "id": "aud_2001",
+        "time": "2026-12-09T03:00:00.000Z",
+        "action": "result.evicted",
+        "target": None,
+        "result": "ok",
+        "actor": {
+            "type": "system",
+            "id": "result-store",
+            "email": None,
+            "role": None,
+            "via": "system",
+            "key_id": None,
+            "operator": None,
+            "ip": None,
+        },
+        "detail": "objects=3 (artifacts=1, results=2), bytes=4096",
+    }
+    result, _ = await call(
+        page({**PAGE, "entries": [evicted]}), asynchronous, "list", action="result.evicted"
+    )
+    (entry,) = result.entries
+    assert entry.action == "result.evicted"
+    assert entry.target is None
+    assert entry.actor == mc.AuditActor(
+        type="system",
+        id="result-store",
+        email=None,
+        role=None,
+        via="system",
+        key_id=None,
+        operator=None,
+        ip=None,
+    )
+
+
 async def test_open_set_values_are_kept() -> None:
     entry = copy.deepcopy(ENTRY)
     entry.update(action="thing.new_verb", result="later")

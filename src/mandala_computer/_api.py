@@ -100,6 +100,11 @@ WHOAMI = "whoami"
 ACCOUNT_AUDIT = "account/audit"
 #: The same entries as :data:`ACCOUNT_AUDIT`, as CSV or JSON Lines.
 ACCOUNT_AUDIT_EXPORT = "account/audit/export"
+#: Whether the account is scheduled to be closed, and when. Owners only, with
+#: an account-wide credential.
+ACCOUNT_CLOSURE = "account/closure"
+#: Cancels a scheduled closure. Takes no body.
+ACCOUNT_CLOSURE_CANCEL = "account/closure/cancel"
 #: The most entries one audit log page holds, and how many it holds when
 #: ``limit`` is left out.
 AUDIT_LOG_PAGE_MAX = 200
