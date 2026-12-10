@@ -17,7 +17,7 @@ import urllib.parse
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 from urllib.parse import quote
@@ -95,6 +95,17 @@ SSH_KEY_CHALLENGE = "ssh-keys/challenge"
 #: it acts with, the workspace it is confined to, and the key itself. Needs no
 #: permission, and answers a suspended account too.
 WHOAMI = "whoami"
+#: The account's audit log: who did what on the account, newest first. Owners
+#: only, with an account-wide credential.
+ACCOUNT_AUDIT = "account/audit"
+#: The same entries as :data:`ACCOUNT_AUDIT`, as CSV or JSON Lines.
+ACCOUNT_AUDIT_EXPORT = "account/audit/export"
+#: The most entries one audit log page holds, and how many it holds when
+#: ``limit`` is left out.
+AUDIT_LOG_PAGE_MAX = 200
+AUDIT_LOG_PAGE_DEFAULT = 50
+#: The formats an audit log export is written in; ``csv`` is the default.
+AUDIT_LOG_EXPORT_FORMATS = ("csv", "jsonl")
 
 
 def key_expires(whoami: Mapping[str, Any]) -> bool:
@@ -957,6 +968,78 @@ def usage_params(
         params["from"] = _usage_stamp(since, "since")
     if until is not None:
         params["to"] = _usage_stamp(until, "until")
+    return params or None
+
+
+_AUDIT_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _audit_stamp(value: object, what: str) -> str:
+    """One bound of the audit window: what :func:`_usage_stamp` takes, or a
+    calendar date (a ``date`` or a ``YYYY-MM-DD`` string), which the platform
+    reads as midnight UTC."""
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, str):
+        text = canonical(value, what)
+        if _AUDIT_DATE.fullmatch(text):
+            try:
+                date.fromisoformat(text)
+            except ValueError:
+                raise ValueError(f"{what} is not a real date: {text!r}") from None
+            return text
+    return _usage_stamp(value, what)
+
+
+def _audit_filter(value: object, what: str) -> str:
+    """``actor``, ``action`` and ``target``: 1 to 254 printable characters, as
+    the platform takes them (counted in UTF-16 code units, as it counts)."""
+    text = canonical(value, what)
+    units = len(text.encode("utf-16-le")) // 2
+    if not text or units > 254 or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text):
+        raise ValueError(f"{what} must be 1 to 254 printable characters")
+    return text
+
+
+def audit_log_params(
+    since: object,
+    until: object,
+    actor: object,
+    action: object,
+    target: object,
+    cursor: object,
+    *,
+    limit: object = None,
+    format: object = None,
+    exporting: bool = False,
+) -> dict[str, str] | None:
+    """``GET account/audit`` or its export: each filter only when given, checked
+    the way the platform checks it, so the mistake arrives with the argument
+    rather than as a 400. ``None`` when nothing is given, so the default read
+    builds a bare URL."""
+    params: dict[str, str] = {}
+    if since is not None:
+        params["from"] = _audit_stamp(since, "since")
+    if until is not None:
+        params["to"] = _audit_stamp(until, "until")
+    for name, value in (("actor", actor), ("action", action), ("target", target)):
+        if value is not None:
+            params[name] = _audit_filter(value, name)
+    if cursor is not None:
+        c = canonical(cursor, "cursor")
+        if not c:
+            raise ValueError("cursor must be the next_cursor of the page before, not empty")
+        params["cursor"] = c
+    if exporting:
+        if format is not None:
+            if not isinstance(format, str) or str.__str__(format) not in AUDIT_LOG_EXPORT_FORMATS:
+                raise ValueError(f"format must be csv or jsonl, not {format!r}")
+            params["format"] = str.__str__(format)
+    elif limit is not None:
+        number = whole(limit, "limit", exc=ValueError)
+        if not 1 <= number <= AUDIT_LOG_PAGE_MAX:
+            raise ValueError(f"limit must be between 1 and {AUDIT_LOG_PAGE_MAX}, not {number}")
+        params["limit"] = str(number)
     return params or None
 
 

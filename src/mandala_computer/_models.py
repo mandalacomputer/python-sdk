@@ -48,6 +48,11 @@ __all__ = [
     "ApiKey",
     "ApiKeyCreated",
     "ApiKeyRevoked",
+    "AuditActor",
+    "AuditEntry",
+    "AuditGap",
+    "AuditLogExport",
+    "AuditLogPage",
     "BrowserProxy",
     "BrowserProxyArgs",
     "BuildProgress",
@@ -6148,6 +6153,192 @@ class OperationPage:
             next_cursor=str.__str__(nxt) if nxt is not None else None,
             raw=dict(d),
         )
+
+
+@dataclass(frozen=True)
+class AuditActor:
+    """Who did what an :class:`AuditEntry` records, as the platform saw them
+    at the time."""
+
+    #: ``user`` (a person on the account, through a session, an API key or an
+    #: OAuth app), ``operator`` (Mandala staff) or ``system`` (the platform
+    #: itself, such as billing or a timer). An open set.
+    type: str
+    #: The user id for a person; a stable ``op_…`` label for Mandala staff
+    #: (never their login); what the platform is for ``system``.
+    id: str
+    #: The person's email address at the time; ``None`` for staff and the platform.
+    email: str | None
+    #: Their role on the account at the time (owner, member, viewer), or the
+    #: staff role.
+    role: str | None
+    #: How the request was authenticated: ``session``, ``api-key``, ``oauth``,
+    #: ``support-session`` (Mandala staff signed in as this person),
+    #: ``operator-console`` or ``system``. An open set.
+    via: str
+    #: The API key (or guest token) id the request carried, never the key itself.
+    key_id: str | None
+    #: The ``op_…`` label of the staff member behind an operator action or a
+    #: support session.
+    operator: str | None
+    #: The address the request came from, when it was known.
+    ip: str | None
+
+    @classmethod
+    def from_api(cls, d: Mapping[str, Any], where: str = "audit actor") -> AuditActor:
+        return cls(
+            type=_key_text(d, "type", where),
+            id=_key_text(d, "id", where),
+            email=_ledger_nullable_text(d, "email", where),
+            role=_ledger_nullable_text(d, "role", where),
+            via=_key_text(d, "via", where),
+            key_id=_ledger_nullable_text(d, "key_id", where),
+            operator=_ledger_nullable_text(d, "operator", where),
+            ip=_ledger_nullable_text(d, "ip", where),
+        )
+
+
+@dataclass(frozen=True)
+class AuditEntry:
+    """One entry of the account's audit log.
+
+    Never content: no command, typed text, clipboard, file path or contents,
+    secret value or request body.
+    """
+
+    #: ``aud_…``.
+    id: str
+    #: When it happened, RFC 3339 UTC.
+    time: str
+    #: What happened, as ``object.verb``: ``computer.start``,
+    #: ``member.role_changed``, ``api_key.revoked``. An open set.
+    action: str
+    #: What it was done to (a computer, snapshot, key, secret, workspace or
+    #: member id or address), or ``None``.
+    target: str | None
+    #: ``ok``, ``refused`` (the platform said no: a role, a plan, a 4xx),
+    #: ``failed``, or ``unknown`` (the answer was lost or a fault followed, so
+    #: the action may or may not have taken effect). An open set.
+    result: str
+    actor: AuditActor
+    #: A short description written by the platform, such as a role change.
+    detail: str | None
+    raw: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)
+
+    @classmethod
+    def from_api(cls, d: Mapping[str, Any], where: str = "audit entry") -> AuditEntry:
+        actor = d.get("actor")
+        if not isinstance(actor, Mapping):
+            raise MandalaError(f"{where}: actor is not an object")
+        return cls(
+            id=_key_text(d, "id", where),
+            time=_ledger_instant(d, "time", where),
+            action=_key_text(d, "action", where),
+            target=_ledger_nullable_text(d, "target", where),
+            result=_key_text(d, "result", where),
+            actor=AuditActor.from_api(actor, f"{where} actor"),
+            detail=_ledger_nullable_text(d, "detail", where),
+            raw=dict(d),
+        )
+
+
+@dataclass(frozen=True)
+class AuditGap:
+    """A window in which the platform knows audit entries are missing."""
+
+    #: Earliest affected time, RFC 3339 UTC.
+    from_: str
+    #: Latest affected time, RFC 3339 UTC.
+    to: str
+    #: How many entries are missing, when known.
+    lost: int | None
+    #: ``store-unavailable`` (entries could not be written when they happened;
+    #: they may still arrive) or ``row-limit`` (the oldest were removed because
+    #: the account passed its ceiling). An open set.
+    reason: str
+
+    @classmethod
+    def from_api(cls, d: Mapping[str, Any], where: str = "audit gap") -> AuditGap:
+        return cls(
+            from_=_ledger_instant(d, "from", where),
+            to=_ledger_instant(d, "to", where),
+            lost=_ledger_nullable_int(d, "lost", where),
+            reason=_key_text(d, "reason", where),
+        )
+
+
+@dataclass(frozen=True)
+class AuditLogPage:
+    """One page of :meth:`~mandala_computer.AuditLog.list`, newest first.
+
+    Read :attr:`complete` before relying on an absence: when the platform
+    knows entries are missing in the window asked for, it is ``False`` and
+    :attr:`gaps` says when.
+    """
+
+    entries: builtins.list[AuditEntry]
+    #: Pass as ``cursor`` (with the same filters) for the next, older page;
+    #: ``None`` on the last one.
+    next_cursor: str | None
+    #: ``False`` when the platform knows entries are missing in the window.
+    complete: bool
+    gaps: builtins.list[AuditGap]
+    #: How long entries are kept, in days.
+    retention_days: int
+    raw: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)
+
+    @classmethod
+    def from_api(cls, d: Mapping[str, Any], where: str = "GET account/audit") -> AuditLogPage:
+        """Strict on every documented field: this is an oversight record, and
+        a missing ``complete`` read as ``True`` would call a log with known
+        holes whole. Unknown extra fields stay in :attr:`raw`."""
+        if not isinstance(d, Mapping):
+            raise MandalaError(f"{where}: expected an audit log page")
+        complete = d.get("complete")
+        if not isinstance(complete, bool):
+            raise MandalaError(f"{where}: complete is not a boolean")
+        _ledger_present(d, "next_cursor", where)
+        nxt = d.get("next_cursor")
+        if nxt is not None and (not isinstance(nxt, str) or not nxt):
+            raise MandalaError(f"{where}: next_cursor is neither a string nor null")
+        return cls(
+            entries=[
+                AuditEntry.from_api(row, f"{where} entries[{i}]")
+                for i, row in enumerate(_ledger_rows(d, "entries", where))
+            ],
+            next_cursor=str.__str__(nxt) if nxt is not None else None,
+            complete=complete,
+            gaps=[
+                AuditGap.from_api(row, f"{where} gaps[{i}]")
+                for i, row in enumerate(_ledger_rows(d, "gaps", where))
+            ],
+            retention_days=_ledger_int(d, "retention_days", where, least=1),
+            raw=dict(d),
+        )
+
+
+@dataclass(frozen=True)
+class AuditLogExport:
+    """One batch of :meth:`~mandala_computer.AuditLog.export`: up to 10,000
+    entries as CSV or JSON Lines."""
+
+    #: ``csv`` or ``jsonl``.
+    format: str
+    #: The body as it came.
+    content: bytes = field(repr=False)
+    #: The response's Content-Type.
+    content_type: str
+    #: Pass as ``cursor`` (with the same filters) for the next batch; ``None``
+    #: when this was the last.
+    next_cursor: str | None
+    #: ``False`` when the platform knows entries are missing in the window, or
+    #: did not say. Read the gaps from ``list()`` with the same filters.
+    complete: bool
+
+    @property
+    def text(self) -> str:
+        """The body as UTF-8 text: a CSV with a header row, or one JSON entry per line."""
+        return self.content.decode("utf-8")
 
 
 @dataclass(frozen=True)

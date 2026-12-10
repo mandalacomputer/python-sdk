@@ -7,7 +7,7 @@ import builtins
 import time
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import aclosing, asynccontextmanager
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Literal
 
 import anyio
@@ -23,6 +23,8 @@ from ._models import (
     ApiKey,
     ApiKeyCreated,
     ApiKeyRevoked,
+    AuditLogExport,
+    AuditLogPage,
     BrowserProxy,
     BrowserProxyArgs,
     BuildProgress,
@@ -101,8 +103,12 @@ from ._computer import (
 )
 from ._exceptions import _is_transient_for_poll
 from ._resources import (
+    _AUDIT_EXPORT_TYPES,
     AGENT_RUN_WAIT_POLL,
     AGENT_RUN_WAIT_TIMEOUT,
+    AUDIT_LOG_DOC,
+    AUDIT_LOG_EXPORT_DOC,
+    AUDIT_LOG_LIST_DOC,
     EPHEMERAL_DOC,
     OPERATION_WAIT_POLL,
     OPERATION_WAIT_TIMEOUT,
@@ -122,6 +128,8 @@ from ._resources import (
     Workspaces,
     _agent_run_id_arg,
     _agent_run_timed_out,
+    _audit_export,
+    _audit_window,
     _LastPoll,
     _launch_start_admitted,
     _named,
@@ -145,6 +153,7 @@ __all__ = [
     "AsyncAgentRuns",
     "AsyncAgentThreads",
     "AsyncApiKeys",
+    "AsyncAuditLog",
     "AsyncBuilds",
     "AsyncComputers",
     "AsyncCredentialGatewayResource",
@@ -1244,11 +1253,71 @@ class AsyncSizes:
         return [Size.from_api(s) for s in data]
 
 
-class AsyncAccount:
-    """Instantaneous account-wide quota; historical metering is on Usage."""
+class AsyncAuditLog:
+    __doc__ = AUDIT_LOG_DOC
 
     def __init__(self, transport: AsyncTransport) -> None:
         self._t = transport
+
+    async def list(
+        self,
+        *,
+        since: datetime | date | str | None = None,
+        until: datetime | date | str | None = None,
+        from_: datetime | date | str | None = None,
+        to: datetime | date | str | None = None,
+        actor: str | None = None,
+        action: str | None = None,
+        target: str | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> AuditLogPage:
+        lo, hi = _audit_window(since, until, from_, to)
+        params = _api.audit_log_params(lo, hi, actor, action, target, cursor, limit=limit)
+        return AuditLogPage.from_api(
+            await self._t.json_object("GET", _api.ACCOUNT_AUDIT, params=params)
+        )
+
+    list.__doc__ = AUDIT_LOG_LIST_DOC
+
+    async def export(
+        self,
+        *,
+        since: datetime | date | str | None = None,
+        until: datetime | date | str | None = None,
+        from_: datetime | date | str | None = None,
+        to: datetime | date | str | None = None,
+        actor: str | None = None,
+        action: str | None = None,
+        target: str | None = None,
+        cursor: str | None = None,
+        format: Literal["csv", "jsonl"] | None = None,
+    ) -> AuditLogExport:
+        lo, hi = _audit_window(since, until, from_, to)
+        params = _api.audit_log_params(
+            lo, hi, actor, action, target, cursor, format=format, exporting=True
+        )
+        fmt = params.get("format", "csv") if params else "csv"
+        content, headers = await self._t.binary_with_headers(
+            "GET",
+            _api.ACCOUNT_AUDIT_EXPORT,
+            accept=_AUDIT_EXPORT_TYPES[fmt],
+            content_types=(_AUDIT_EXPORT_TYPES[fmt],),
+            params=params,
+        )
+        return _audit_export(fmt, content, headers)
+
+    export.__doc__ = AUDIT_LOG_EXPORT_DOC
+
+
+class AsyncAccount:
+    """Instantaneous account-wide quota; historical metering is on Usage. The
+    audit log is :attr:`audit_log`."""
+
+    def __init__(self, transport: AsyncTransport) -> None:
+        self._t = transport
+        #: The account's audit log. Owners only.
+        self.audit_log = AsyncAuditLog(transport)
 
     async def read(self) -> AccountQuota:
         """Read current plan ceilings and observed consumption.

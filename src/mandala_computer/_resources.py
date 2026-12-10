@@ -8,7 +8,7 @@ import time
 import warnings
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
-from datetime import datetime
+from datetime import date, datetime
 from enum import Enum, auto
 from typing import Any, Literal
 
@@ -41,6 +41,8 @@ from ._models import (
     ApiKey,
     ApiKeyCreated,
     ApiKeyRevoked,
+    AuditLogExport,
+    AuditLogPage,
     BrowserProxy,
     BrowserProxyArgs,
     BuildProgress,
@@ -88,6 +90,7 @@ __all__ = [
     "AgentRuns",
     "AgentThreads",
     "ApiKeys",
+    "AuditLog",
     "Builds",
     "Computers",
     "CredentialGatewayResource",
@@ -1791,12 +1794,160 @@ class Sizes:
         return [Size.from_api(s) for s in data]
 
 
-class Account:
-    """Instantaneous account-wide quota, and who the credential is; historical
-    metering is on Usage."""
+AUDIT_LOG_DOC = """The account's audit log: who did what on the account, newest first.
+
+    Sign-ins, members, API keys and OAuth apps, secrets, workspaces, webhooks,
+    public URLs, computer lifecycle, snapshots, schedules, plan changes, and
+    every action Mandala staff take on the account, kept for
+    :attr:`~mandala_computer.AuditLogPage.retention_days` days.
+
+    OWNERS ONLY, WITH AN ACCOUNT-WIDE CREDENTIAL. A member or viewer is refused
+    with :class:`~mandala_computer.PermissionDeniedError`, and so is a key
+    confined to a workspace or to computers, even an owner's. While the log
+    cannot be read the platform answers 503
+    (:class:`~mandala_computer.UnavailableError`) rather than an empty page.
+
+    Entries never hold content: what a computer was asked to do interactively
+    (input, exec, windows, clipboard, files) is in its activity history, not
+    here.
+    """
+
+AUDIT_LOG_LIST_DOC = """One page of entries, newest first.
+
+        Filter by ``since``/``until`` (or ``from_``/``to``: an aware
+        ``datetime``, an RFC 3339 timestamp with a zone, a ``date`` or a
+        ``YYYY-MM-DD`` string), ``actor`` (a user id, email, key id or
+        ``op_…`` label), ``action`` (exact, or a prefix ending in ``.*`` such
+        as ``computer.*``) and ``target``. ``limit`` is 1 to 200 (the
+        platform's default is 50). Pass the page's ``next_cursor`` back as
+        ``cursor``, WITH THE SAME FILTERS, for the next, older page; it is
+        ``None`` on the last.
+
+        READ :attr:`~mandala_computer.AuditLogPage.complete` BEFORE RELYING ON
+        AN ABSENCE: when the platform knows entries are missing in the window,
+        it is ``False`` and :attr:`~mandala_computer.AuditLogPage.gaps` says
+        when. Arguments are checked before anything is sent.
+        """
+
+AUDIT_LOG_EXPORT_DOC = """The same entries as :meth:`list`, with the same filters, as
+        CSV (the default) or JSON Lines (``format="jsonl"``), up to 10,000 per
+        call, newest first.
+
+        When there are more, :attr:`~mandala_computer.AuditLogExport.next_cursor`
+        is the ``cursor`` for the next call, with the same filters.
+        :attr:`~mandala_computer.AuditLogExport.complete` is ``False`` when
+        entries are known to be missing in the window (or the platform did not
+        say); read the gaps from :meth:`list`. CSV cells that would start a
+        spreadsheet formula arrive prefixed with an apostrophe. The export is
+        itself recorded on the log, as ``audit_log.export``.
+        """
+
+_AUDIT_EXPORT_TYPES = {"csv": "text/csv", "jsonl": "application/x-ndjson"}
+
+
+def _audit_window(since: object, until: object, from_: object, to: object) -> tuple[object, object]:
+    """The audit window, from whichever spelling of each bound was used."""
+    if since is not None and from_ is not None:
+        raise TypeError("audit_log takes since= or from_=, not both")
+    if until is not None and to is not None:
+        raise TypeError("audit_log takes until= or to=, not both")
+    return (since if since is not None else from_), (until if until is not None else to)
+
+
+def _audit_export(fmt: str, content: bytes, headers: Mapping[str, str]) -> AuditLogExport:
+    """An export's body and the two headers that say where it stands.
+
+    The Content-Type must be the format asked for: a proxy's HTML page handed
+    back as a CSV would be written to disk as an audit record. Only an explicit
+    ``X-Audit-Complete: true`` counts as whole, since a missing header is not
+    evidence.
+    """
+    expected = _AUDIT_EXPORT_TYPES[fmt]
+    content_type = headers.get("content-type", "")
+    if content_type.partition(";")[0].strip().lower() != expected:
+        raise MandalaError(
+            f"GET {_api.ACCOUNT_AUDIT_EXPORT} answered {content_type or 'no Content-Type'}, "
+            f"not {expected}"
+        )
+    try:
+        content.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise MandalaError(
+            f"GET {_api.ACCOUNT_AUDIT_EXPORT} answered text that is not UTF-8"
+        ) from exc
+    nxt = (headers.get("x-next-cursor") or "").strip()
+    return AuditLogExport(
+        format=fmt,
+        content=content,
+        content_type=content_type,
+        next_cursor=nxt or None,
+        complete=(headers.get("x-audit-complete") or "").strip().lower() == "true",
+    )
+
+
+class AuditLog:
+    __doc__ = AUDIT_LOG_DOC
 
     def __init__(self, transport: Transport) -> None:
         self._t = transport
+
+    def list(
+        self,
+        *,
+        since: datetime | date | str | None = None,
+        until: datetime | date | str | None = None,
+        from_: datetime | date | str | None = None,
+        to: datetime | date | str | None = None,
+        actor: str | None = None,
+        action: str | None = None,
+        target: str | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> AuditLogPage:
+        lo, hi = _audit_window(since, until, from_, to)
+        params = _api.audit_log_params(lo, hi, actor, action, target, cursor, limit=limit)
+        return AuditLogPage.from_api(self._t.json_object("GET", _api.ACCOUNT_AUDIT, params=params))
+
+    list.__doc__ = AUDIT_LOG_LIST_DOC
+
+    def export(
+        self,
+        *,
+        since: datetime | date | str | None = None,
+        until: datetime | date | str | None = None,
+        from_: datetime | date | str | None = None,
+        to: datetime | date | str | None = None,
+        actor: str | None = None,
+        action: str | None = None,
+        target: str | None = None,
+        cursor: str | None = None,
+        format: Literal["csv", "jsonl"] | None = None,
+    ) -> AuditLogExport:
+        lo, hi = _audit_window(since, until, from_, to)
+        params = _api.audit_log_params(
+            lo, hi, actor, action, target, cursor, format=format, exporting=True
+        )
+        fmt = params.get("format", "csv") if params else "csv"
+        content, headers = self._t.binary_with_headers(
+            "GET",
+            _api.ACCOUNT_AUDIT_EXPORT,
+            accept=_AUDIT_EXPORT_TYPES[fmt],
+            content_types=(_AUDIT_EXPORT_TYPES[fmt],),
+            params=params,
+        )
+        return _audit_export(fmt, content, headers)
+
+    export.__doc__ = AUDIT_LOG_EXPORT_DOC
+
+
+class Account:
+    """Instantaneous account-wide quota, and who the credential is; historical
+    metering is on Usage. The audit log is :attr:`audit_log`."""
+
+    def __init__(self, transport: Transport) -> None:
+        self._t = transport
+        #: The account's audit log. Owners only.
+        self.audit_log = AuditLog(transport)
 
     def read(self) -> AccountQuota:
         """Read current plan ceilings and observed consumption.

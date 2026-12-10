@@ -11,6 +11,17 @@ This is the summary you read to decide whether to upgrade.
 
 ### Added
 
+- `client.account.audit_log` (and the same on `AsyncClient`): the account's
+  audit log, for owners with an account-wide credential. `list()` reads one
+  page, newest first, filtered by `since`/`until` (or `from_`/`to`), `actor`,
+  `action` (exact or a `.*` prefix) and `target`, with `limit` (1 to 200) and
+  `cursor` paging; each page says whether the platform knows entries are
+  missing (`complete`, `gaps`) and how long entries are kept. `export()`
+  answers the same entries as CSV or JSON Lines, up to 10,000 per call, with
+  `next_cursor` and `complete` read from the response headers. Arguments are
+  checked before anything is sent, and a page whose documented fields cannot
+  be read is refused rather than guessed. New models `AuditEntry`,
+  `AuditActor`, `AuditGap`, `AuditLogPage` and `AuditLogExport`.
 - The surface tables list the account policy read and write
   (`GET` and `PATCH /account/policy`) and its `require_mfa` switch. Neither is wrapped yet; send them
   directly until a release does.
