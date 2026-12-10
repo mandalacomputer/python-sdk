@@ -37,6 +37,8 @@ from ._exceptions import (
     _is_transient_for_poll,
 )
 from ._models import (
+    AccountClosure,
+    AccountClosureCancelled,
     AccountQuota,
     ApiKey,
     ApiKeyCreated,
@@ -1798,8 +1800,17 @@ AUDIT_LOG_DOC = """The account's audit log: who did what on the account, newest 
 
     Sign-ins, members, API keys and OAuth apps, secrets, workspaces, webhooks,
     public URLs, computer lifecycle, snapshots, schedules, plan changes, account
-    policy changes, and every action Mandala staff take on the account, kept for
+    policy changes, an account closure being requested, cancelled or started
+    (``account.closure_requested``, ``account.closure_cancelled``,
+    ``account.closure_started``), artifacts and retained results the platform
+    removed early from a full store (``result.evicted``), and every action
+    Mandala staff take on the account, kept for
     :attr:`~mandala_computer.AuditLogPage.retention_days` days.
+
+    An entry for something a person did names them. An entry the platform
+    wrote on its own, such as ``result.evicted`` or
+    ``account.closure_started``, names no person: its actor's ``type`` is
+    ``system`` and its ``email`` is ``None``.
 
     OWNERS ONLY, WITH AN ACCOUNT-WIDE CREDENTIAL. A member or viewer is refused
     with :class:`~mandala_computer.PermissionDeniedError`, and so is a key
@@ -1941,8 +1952,9 @@ class AuditLog:
 
 
 class Account:
-    """Instantaneous account-wide quota, and who the credential is; historical
-    metering is on Usage. The audit log is :attr:`audit_log`."""
+    """Instantaneous account-wide quota, who the credential is, and whether the
+    account is scheduled to be closed; historical metering is on Usage. The
+    audit log is :attr:`audit_log`."""
 
     def __init__(self, transport: Transport) -> None:
         self._t = transport
@@ -1969,6 +1981,61 @@ class Account:
         works.
         """
         return Whoami.from_api(self._t.json_object("GET", _api.WHOAMI))
+
+    def closure(self) -> AccountClosure:
+        """Whether an owner has asked for the account to be closed, and when it
+        will be deleted. ``status`` is ``none`` when it is not being closed.
+
+        A closure is asked for in the dashboard, by an owner who signs in and
+        proves who they are again. THERE IS NO CALL THAT ASKS FOR ONE, on
+        purpose: an API key cannot start the deletion of an account. From the
+        request the account has seven days, in which it works as usual except
+        that nothing new can be bought for it, and any owner can cancel
+        (:meth:`cancel_closure`). At ``purge_at`` everything in the account is
+        deleted.
+
+        OWNERS ONLY, WITH AN ACCOUNT-WIDE CREDENTIAL. A member or viewer is
+        refused with :class:`~mandala_computer.PermissionDeniedError`, and so
+        is a key confined to a workspace or to computers, even an owner's.
+        Where closing an account from the dashboard is not offered, this is a
+        :class:`~mandala_computer.NotFoundError` whose ``code`` is
+        ``ACCOUNT_CLOSURE_DISABLED``: no closure can be scheduled there.
+        """
+        return AccountClosure.from_api(self._t.json_object("GET", _api.ACCOUNT_CLOSURE))
+
+    def cancel_closure(self) -> AccountClosureCancelled:
+        """Cancel a scheduled closure, so the account is kept. Nothing in the
+        account was deleted, and nothing is. Every owner is emailed that it
+        was cancelled, and by whom, and the cancellation is recorded on the
+        audit log.
+
+        ``renewal`` in the answer says what became of the subscription's
+        renewal: ``restored`` when the closure request had stopped it and it is
+        back on, ``pending`` while it is being turned back on, ``ended`` when
+        the subscription ended in the meantime (choose a plan to continue),
+        ``unchanged`` when the request had not changed it.
+
+        Owners only, with an account-wide credential, as :meth:`closure` is.
+        The refusals, told apart by the error's ``code``:
+
+        - :class:`~mandala_computer.NotFoundError`
+          ``ACCOUNT_CLOSURE_NOT_REQUESTED``: the account is not scheduled to be
+          closed, so there is nothing to cancel.
+        - :class:`~mandala_computer.NotFoundError` ``ACCOUNT_CLOSURE_DISABLED``:
+          closing an account from the dashboard is not offered here.
+        - :class:`~mandala_computer.ConflictError`
+          ``ACCOUNT_CLOSURE_IN_PROGRESS``: the deletion has started and can no
+          longer be cancelled. Waiting does not change that.
+        - :class:`~mandala_computer.UnavailableError` (503): the cancellation
+          could not be recorded, so nothing was changed and the closure is
+          still scheduled. Send it again.
+
+        It is not retried for you. After any other failure, read
+        :meth:`closure` before deciding the account is kept.
+        """
+        return AccountClosureCancelled.from_api(
+            self._t.json_object("POST", _api.ACCOUNT_CLOSURE_CANCEL)
+        )
 
 
 class Credits:

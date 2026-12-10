@@ -3961,10 +3961,18 @@ read cancels its transport request.
 account, newest first, for as many days as `retention_days` says (90).
 Sign-ins, members, API keys and OAuth apps, secrets, workspaces, webhooks,
 public URLs, computer lifecycle, snapshots, schedules, plan changes, account
-policy changes, and every action Mandala staff take on the account. Each entry names the person (id and
-email at the time), how they authenticated, their role, the address it came
-from, the target and the result. Entries never hold content; what a computer
-was asked to do interactively is in its activity history.
+policy changes, an account closure being requested, cancelled or started
+(`account.closure_requested`, `account.closure_cancelled`,
+`account.closure_started`), artifacts and retained results the platform
+removed early from a full store (`result.evicted`), and every action Mandala
+staff take on the account. An entry for something a person did names them (id
+and email at the time), how they authenticated, their role and the address it
+came from. An entry the platform wrote on its own, such as `result.evicted` or
+`account.closure_started`, names no person: its `actor.type` is `system`,
+`actor.id` says which part of the platform it was, and `actor.email` is
+`None`. Every entry carries the result, and the target when there is one.
+Entries never hold content; what a computer was asked to do interactively is
+in its activity history.
 
 Owners only, with an account-wide credential: a member, a viewer, or a key
 confined to a workspace or to computers is refused with
@@ -4010,6 +4018,69 @@ out = client.account.audit_log.export(since="2026-12-01", format="jsonl")
 with open("audit.jsonl", "wb") as f:
     f.write(out.content)
 ```
+
+### Account closure
+
+`client.account.closure()` reads whether an owner has asked for the account to
+be closed, and when it will be deleted. `client.account.cancel_closure()`
+cancels a scheduled closure, so the account is kept. `AsyncClient` has the
+same two methods.
+
+There is no call that asks for a closure, on purpose. An owner does that in
+the dashboard, after signing in and proving who they are again, so an API key
+or a connected app cannot start the deletion of an account. From the request
+the account has seven days: it works as usual, except that nothing new can be
+bought for it and its subscription does not renew, every owner is emailed, and
+any owner can cancel. At `purge_at` everything in the account is deleted.
+
+```python
+closure = client.account.closure()
+if closure.status == "scheduled":
+    print(f"deleted at {closure.purge_at}; asked for by {closure.requested_by}")
+    if closure.cancellable:
+        kept = client.account.cancel_closure()
+        print("the account is kept; renewal:", kept.renewal)
+```
+
+`status` is `none` (the account is not being closed, and `requested_at`,
+`requested_by` and `purge_at` are `None`), `scheduled`, or `in_progress` (the
+deletion has started and cannot be cancelled; it removes every API key at
+once, so a key rarely reads this value). Treat a status you do not know as
+being closed, never as `none`. `purge_at` is seven days after the request, in
+UTC; it can move later, never earlier. `cancellable` is `True` only while
+`scheduled`.
+
+`cancel_closure()` takes no arguments. Nothing in the account was deleted, and
+nothing is. Its answer is an `AccountClosureCancelled`: the closure with
+`status` `none`, plus `renewal`, which says what became of the subscription's
+renewal:
+
+| `renewal` | Meaning |
+|---|---|
+| `restored` | The closure request had stopped renewal, and it is back on. |
+| `pending` | Renewal is being turned back on, and the platform keeps trying. The Billing page shows when it is done. |
+| `ended` | The subscription ended while the closure was scheduled, so there was nothing to turn back on. Choose a plan to continue. |
+| `unchanged` | The request had not changed renewal (no subscription, or one that was already set to end), so billing is as it was. |
+
+Every owner is emailed that the closure was cancelled, and by whom. The
+cancellation is on the [audit log](#audit-log) as `account.closure_cancelled`,
+as the request was as `account.closure_requested`.
+
+Both calls are for owners, with an account-wide credential: a member, a
+viewer, or a key confined to a workspace or to computers is refused with
+`PermissionDeniedError`. The other refusals are told apart by the error's
+`code`:
+
+| Error | `code` | Meaning |
+|---|---|---|
+| `NotFoundError` | `ACCOUNT_CLOSURE_DISABLED` | Either call. Closing an account from the dashboard is not offered here, so no closure can be scheduled; accounts are then closed by asking Mandala in writing. |
+| `NotFoundError` | `ACCOUNT_CLOSURE_NOT_REQUESTED` | The cancel. The account is not scheduled to be closed, so there is nothing to cancel. |
+| `ConflictError` | `ACCOUNT_CLOSURE_IN_PROGRESS` | The cancel. The deletion has started and can no longer be cancelled; waiting does not change that. Contact Mandala support if it was a mistake. |
+| `UnavailableError` (503) | none | The cancel. The cancellation could not be recorded, so nothing was changed and the closure is still scheduled. Send it again. |
+
+The cancel is never sent twice for you. An answer to it that the SDK cannot
+read is a `MandalaError`, not a cancellation: read `closure()` to see where the
+account stands.
 
 ### Who you are, and API keys
 
@@ -5045,6 +5116,7 @@ mandala-py scp dev:/home/user/report.csv .
 mandala-py webhooks list              # and create, get, update, delete, rotate, test, deliveries
 mandala-py secrets list               # names and revisions, never values; get NAME for one
 mandala-py whoami                     # person, account, role, workspace, key
+mandala-py closure get                # whether the account is scheduled to be closed; and cancel
 mandala-py api-keys list              # and create, revoke; key must be allowed to manage keys
 mandala-py workspaces list            # and get, members (a name or id), create, rename, rm --yes
 mandala-py workspaces use research    # a default workspace for this profile; current, use --clear
@@ -5298,6 +5370,21 @@ lowercase hex digits) is that id, never matched against names, here and on
 Both take `--json` for the platform's records.
 `move` is a top-level verb, as `terminal` and `scp` are, since this CLI has no
 `computers` group.
+
+`closure get` reads `client.account.closure()` and prints where the account's
+closure stands: `none`, or `scheduled` with when it was asked for, by whom,
+when the account will be deleted and how to cancel, or `in progress` once the
+deletion has started. `closure cancel` calls `client.account.cancel_closure()`
+and says what it did: the account is kept, nothing in it was deleted, and what
+became of the subscription's renewal (back on, being turned back on, ended, or
+unchanged). Both need an owner's account-wide key and take `--json`; the
+cancel's record includes `renewal`. No command asks for a closure: an owner
+does that in the dashboard. A refusal carries the platform's code:
+`ACCOUNT_CLOSURE_NOT_REQUESTED` when there is nothing to cancel,
+`ACCOUNT_CLOSURE_IN_PROGRESS` when the deletion has started and can no longer
+be cancelled, `ACCOUNT_CLOSURE_DISABLED` where closing an account from the
+dashboard is not offered. A 503 on the cancel means it was not recorded and
+the closure is still scheduled: run it again.
 
 `logout [--profile NAME]` forgets one profile that `mandala login` saved in
 `~/.mandala/credentials.json` — the one `--profile` or `MANDALA_PROFILE` names,
@@ -5563,6 +5650,7 @@ several names. Where a client has no way to do it, the cell says so with —.
 | Public URLs | `publicUrls()`, `createPublicUrl({ port, label, access })`, `updatePublicUrl(urlId, { port, access })`, `deletePublicUrl(urlId)` | `client.public_urls.list(id)`, `.create(id, port, label=…, access=…)`, `.update(id, url_id, port=…, access=…)`, `.delete(id, url_id)`; also handle methods | `list_public_urls`, `create_public_url`, `update_public_url`, `delete_public_url` | `computers urls list`, `create`, `update`, `rm` | — |
 | Credential gateway | `credentialGatewayBindings()`, `createCredentialGatewayBinding({ secretId, origin, pathPrefix, methods, authHeader })`, `deleteCredentialGatewayBinding(bindingId)` | `client.credential_gateway.list(id)`, `.create(id, secret_id=…, origin=…, path_prefix=…, methods=…, auth_header=…)`, `.delete(id, binding_id)`; also handle methods | `list_credential_gateway_bindings`, `create_credential_gateway_binding`, `delete_credential_gateway_binding` | `computers gateway list`, `create`, `rm` | — |
 | Read the account's audit log | `account.auditLog.list({ … })`, `account.auditLog.export({ … })` | `account.audit_log.list(…)`, `account.audit_log.export(…)` | `list_audit_log` | — | — |
+| Read a pending account closure, and cancel it | `account.closure()`, `account.cancelClosure()` | `account.closure()`, `account.cancel_closure()` | — | `closure get`, `closure cancel` | `closure get`, `closure cancel` |
 
 ## Design notes
 

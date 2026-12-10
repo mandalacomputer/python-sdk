@@ -34,6 +34,8 @@ from ._timestamps import parse_rfc3339
 __all__ = [
     "NO_BROWSER_PROXY",
     "AccountCapabilities",
+    "AccountClosure",
+    "AccountClosureCancelled",
     "AccountCompleteness",
     "AccountLimits",
     "AccountPerComputer",
@@ -6155,10 +6157,126 @@ class OperationPage:
         )
 
 
+def _closure_instant(d: Mapping[str, Any], key: str, where: str) -> str | None:
+    """A closure's time: required, and null or an RFC 3339 UTC timestamp."""
+    _ledger_present(d, key, where)
+    if d[key] is None:
+        return None
+    try:
+        return _ledger_instant(d, key, where)
+    except MandalaError:
+        raise MandalaError(
+            f"{where}: {key} is neither an RFC 3339 UTC timestamp nor null"
+        ) from None
+
+
+@dataclass(frozen=True)
+class AccountClosure:
+    """Whether the account is scheduled to be closed, and when:
+    :meth:`~mandala_computer.Account.closure`."""
+
+    #: ``none`` (the account is not being closed), ``scheduled`` (an owner
+    #: asked for the account to be closed, and it will be deleted at
+    #: :attr:`purge_at` unless an owner cancels first) or ``in_progress`` (the
+    #: deletion has started and cannot be cancelled). An open set: treat a
+    #: value you do not know as being closed, never as ``none``.
+    status: str
+    #: When the closure was asked for, RFC 3339 UTC; ``None`` when
+    #: :attr:`status` is ``none``.
+    requested_at: str | None
+    #: The email address of the owner who asked for it; ``None`` when
+    #: :attr:`status` is ``none``.
+    requested_by: str | None
+    #: When the account and everything in it will be deleted, RFC 3339 UTC:
+    #: seven days after the request. It can move later, never earlier. ``None``
+    #: when :attr:`status` is ``none``.
+    purge_at: str | None
+    #: Whether :meth:`~mandala_computer.Account.cancel_closure` would cancel it
+    #: now: ``True`` only while ``scheduled``.
+    cancellable: bool
+    raw: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)
+
+    @classmethod
+    def from_api(cls, d: Mapping[str, Any], where: str = "GET account/closure") -> AccountClosure:
+        """Strict on every documented field: a caller acts on this to decide
+        whether an account is about to be deleted, and a field this client
+        could not read handed back as ``none`` or ``None`` would be a fact
+        nobody stated. Unknown extra fields stay in :attr:`raw`."""
+        if not isinstance(d, Mapping):
+            raise MandalaError(f"{where}: expected an account closure")
+        cancellable = d.get("cancellable")
+        if not isinstance(cancellable, bool):
+            raise MandalaError(f"{where}: cancellable is not a boolean")
+        return cls(
+            status=_key_text(d, "status", where),
+            requested_at=_closure_instant(d, "requested_at", where),
+            requested_by=_ledger_nullable_text(d, "requested_by", where),
+            purge_at=_closure_instant(d, "purge_at", where),
+            cancellable=cancellable,
+            raw=dict(d),
+        )
+
+
+@dataclass(frozen=True)
+class AccountClosureCancelled:
+    """What :meth:`~mandala_computer.Account.cancel_closure` answers: the
+    account is no longer being closed."""
+
+    #: Always ``none``: an answer that said anything else is refused, not
+    #: returned.
+    status: str
+    #: ``None``.
+    requested_at: str | None
+    #: ``None``.
+    requested_by: str | None
+    #: ``None``.
+    purge_at: str | None
+    #: ``False``.
+    cancellable: bool
+    #: What became of the subscription's renewal. ``restored``: the closure
+    #: request had stopped it, and it is back on. ``pending``: it is being
+    #: turned back on and the platform keeps trying; the Billing page shows
+    #: when it is done. ``ended``: the subscription ended while the closure was
+    #: scheduled, so there was nothing to turn back on; choose a plan to
+    #: continue. ``unchanged``: the request had not changed renewal (no
+    #: subscription, or one that was already set to end). An open set.
+    renewal: str
+    raw: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)
+
+    @classmethod
+    def from_api(
+        cls, d: Mapping[str, Any], where: str = "POST account/closure/cancel"
+    ) -> AccountClosureCancelled:
+        """Believed only when it says the account is no longer being closed
+        (``status`` ``none``) and what became of renewal: an answer this client
+        cannot read is an error that tells the caller to read the closure,
+        never a cancellation reported on a guess."""
+        try:
+            closure = AccountClosure.from_api(d, where)
+            if closure.status != "none":
+                raise MandalaError(f"{where}: status is not none")
+            renewal = _key_text(d, "renewal", where)
+        except MandalaError as exc:
+            raise MandalaError(f"{exc}. Read the closure to see where it stands") from exc
+        return cls(
+            status=closure.status,
+            requested_at=closure.requested_at,
+            requested_by=closure.requested_by,
+            purge_at=closure.purge_at,
+            cancellable=closure.cancellable,
+            renewal=renewal,
+            raw=dict(d),
+        )
+
+
 @dataclass(frozen=True)
 class AuditActor:
     """Who did what an :class:`AuditEntry` records, as the platform saw them
-    at the time."""
+    at the time.
+
+    Not always a person: an entry the platform wrote on its own (a
+    ``result.evicted``, an ``account.closure_started``) has :attr:`type`
+    ``system`` and no email."""
 
     #: ``user`` (a person on the account, through a session, an API key or an
     #: OAuth app), ``operator`` (Mandala staff) or ``system`` (the platform
@@ -6211,10 +6329,12 @@ class AuditEntry:
     #: When it happened, RFC 3339 UTC.
     time: str
     #: What happened, as ``object.verb``: ``computer.start``,
-    #: ``member.role_changed``, ``api_key.revoked``. An open set.
+    #: ``member.role_changed``, ``api_key.revoked``, ``result.evicted``. An
+    #: open set.
     action: str
     #: What it was done to (a computer, snapshot, key, secret, workspace or
-    #: member id or address), or ``None``.
+    #: member id or address, or the name of a policy switch), or ``None`` when
+    #: the entry is about the account as a whole.
     target: str | None
     #: ``ok``, ``refused`` (the platform said no: a role, a plan, a 4xx),
     #: ``failed``, or ``unknown`` (the answer was lost or a fault followed, so

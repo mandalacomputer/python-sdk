@@ -19,6 +19,8 @@ from ._async_computer import AsyncComputer
 from ._client import SNAPSHOT_DELETE_TIMEOUT, SNAPSHOT_POLL, AsyncTransport, build_stream_error
 from ._exceptions import APIError, ConflictError, MandalaError, NotFoundError, TimeoutError
 from ._models import (
+    AccountClosure,
+    AccountClosureCancelled,
     AccountQuota,
     ApiKey,
     ApiKeyCreated,
@@ -1311,7 +1313,8 @@ class AsyncAuditLog:
 
 
 class AsyncAccount:
-    """Instantaneous account-wide quota; historical metering is on Usage. The
+    """Instantaneous account-wide quota, who the credential is, and whether the
+    account is scheduled to be closed; historical metering is on Usage. The
     audit log is :attr:`audit_log`."""
 
     def __init__(self, transport: AsyncTransport) -> None:
@@ -1332,6 +1335,18 @@ class AsyncAccount:
         return Whoami.from_api(await self._t.json_object("GET", _api.WHOAMI))
 
     whoami.__doc__ = Account.whoami.__doc__
+
+    async def closure(self) -> AccountClosure:
+        return AccountClosure.from_api(await self._t.json_object("GET", _api.ACCOUNT_CLOSURE))
+
+    closure.__doc__ = Account.closure.__doc__
+
+    async def cancel_closure(self) -> AccountClosureCancelled:
+        return AccountClosureCancelled.from_api(
+            await self._t.json_object("POST", _api.ACCOUNT_CLOSURE_CANCEL)
+        )
+
+    cancel_closure.__doc__ = Account.cancel_closure.__doc__
 
 
 class AsyncCredits:

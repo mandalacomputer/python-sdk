@@ -128,6 +128,8 @@ from ._executions import ExecutionMetadata, ExecutionOutput
 from ._models import (
     NO_BROWSER_PROXY,
     AccountCapabilities,
+    AccountClosure,
+    AccountClosureCancelled,
     AccountCompleteness,
     AccountLimits,
     AccountPerComputer,
@@ -293,6 +295,8 @@ __all__ = [
     "APIError",
     "Account",
     "AccountCapabilities",
+    "AccountClosure",
+    "AccountClosureCancelled",
     "AccountCompleteness",
     "AccountLimits",
     "AccountPerComputer",
