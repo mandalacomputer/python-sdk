@@ -21,6 +21,7 @@ from ._exceptions import APIError, ConflictError, MandalaError, NotFoundError, T
 from ._models import (
     AccountClosure,
     AccountClosureCancelled,
+    AccountPolicy,
     AccountQuota,
     ApiKey,
     ApiKeyCreated,
@@ -1313,9 +1314,9 @@ class AsyncAuditLog:
 
 
 class AsyncAccount:
-    """Instantaneous account-wide quota, who the credential is, and whether the
-    account is scheduled to be closed; historical metering is on Usage. The
-    audit log is :attr:`audit_log`."""
+    """Instantaneous account-wide quota, who the credential is, whether the
+    account is scheduled to be closed, and its policy switches; historical
+    metering is on Usage. The audit log is :attr:`audit_log`."""
 
     def __init__(self, transport: AsyncTransport) -> None:
         self._t = transport
@@ -1347,6 +1348,28 @@ class AsyncAccount:
         )
 
     cancel_closure.__doc__ = Account.cancel_closure.__doc__
+
+    async def policy(self) -> AccountPolicy:
+        return AccountPolicy.from_api(await self._t.json_object("GET", _api.ACCOUNT_POLICY))
+
+    policy.__doc__ = Account.policy.__doc__
+
+    async def update_policy(
+        self,
+        *,
+        disable_agent: bool | None = None,
+        disable_snapshot_schedules: bool | None = None,
+        require_mfa: bool | None = None,
+    ) -> AccountPolicy:
+        body = _api.account_policy_body(
+            disable_agent=disable_agent,
+            disable_snapshot_schedules=disable_snapshot_schedules,
+            require_mfa=require_mfa,
+        )
+        data = await self._t.json_object("PATCH", _api.ACCOUNT_POLICY, json=body)
+        return AccountPolicy.from_api(data, "PATCH account/policy")
+
+    update_policy.__doc__ = Account.update_policy.__doc__
 
 
 class AsyncCredits:

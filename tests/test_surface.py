@@ -96,6 +96,15 @@ AUDIT_LOG_PAGE = {
     "retention_days": 90,
 }
 
+#: ``GET account/policy`` (and the PATCH's answer): one switch on, none locked.
+ACCOUNT_POLICY = {
+    "disable_agent": True,
+    "disable_snapshot_schedules": False,
+    "require_mfa": False,
+    "locked_by_operator": [],
+    "pending": {},
+}
+
 #: ``GET account/closure`` for an account an owner has asked to close.
 ACCOUNT_CLOSURE = {
     "status": "scheduled",
@@ -116,11 +125,6 @@ UNIMPLEMENTED = {
     # obligation with no user. The TypeScript SDK leaves it out for the same
     # reason, in the same set.
     ("POST", "chat/completions"),
-    # The account's policy switches, new on the platform. Not wrapped yet: an
-    # owner sets them in the dashboard, and a caller who needs them from code
-    # can send the request directly until a release wraps them.
-    ("GET", "account/policy"),
-    ("PATCH", "account/policy"),
 }
 
 # Parameters the SDK does not yet send or deliberately omits.
@@ -988,6 +992,8 @@ def api_handler(request: httpx.Request) -> httpx.Response:
             json={**ACCOUNT_CLOSURE, "status": "none", "cancellable": False, "renewal": "restored"}
             | dict.fromkeys(("requested_at", "requested_by", "purge_at")),
         )
+    if path.endswith("/account/policy"):
+        return httpx.Response(200, json=ACCOUNT_POLICY)
     if path.endswith("/account/audit/export"):
         jsonl = request.url.params.get("format") == "jsonl"
         return httpx.Response(
@@ -1333,6 +1339,11 @@ def exercise_everything(client: mc.Client) -> None:
     # parameter or a body.
     client.account.closure()
     client.account.cancel_closure()
+    # The policy switches: the read, and a write naming every switch.
+    client.account.policy()
+    client.account.update_policy(
+        disable_agent=True, disable_snapshot_schedules=False, require_mfa=True
+    )
     # The audit log (OPL-7140): a bare page, then every filter and paging
     # parameter; the export in its default format, then every one it takes.
     client.account.audit_log.list()
@@ -1782,6 +1793,10 @@ async def exercise_everything_async(client: mc.AsyncClient) -> None:
     await client.account.read()
     await client.account.closure()
     await client.account.cancel_closure()
+    await client.account.policy()
+    await client.account.update_policy(
+        disable_agent=True, disable_snapshot_schedules=False, require_mfa=True
+    )
     await client.account.audit_log.list()
     await client.account.audit_log.list(
         since="2026-12-01T00:00:00Z",

@@ -3120,7 +3120,20 @@ older = client.webhooks.deliveries(hook.id, before=exhausted[-1].id) if exhauste
 
 `limit` is 1 to 100 and `state` one of `pending`, `in_flight`, `delivered`,
 `exhausted` or `dropped`; either outside that is a `ValueError` before anything
-is sent. A page shorter than `limit` is the last one. The subscription itself
+is sent. A page shorter than `limit` is the last one.
+
+Finished deliveries are kept until seven days after they were queued, and at
+most the newest 200 in each finished state (`delivered`, `exhausted`,
+`dropped`) per subscription, so on a busy subscription one can be gone within
+minutes; a `before` id pruned that way is a 400, and the page to ask for then is
+the newest. Events dropped while the subscription's queue is full (10,000
+unfinished deliveries) are one `dropped` delivery per stretch, for the first of
+them, whose `last_error` is `queue full` or `queue full: N events dropped`:
+match on the `queue full` prefix and read the count from it, rather than
+counting rows. A `test()` sent to a full queue comes back already `dropped` and
+is never sent.
+
+The subscription itself
 says why its newest attempt failed: `hook.last_error` is a `WebhookLastError`
 (`at`, `status`, `error` and the `delivery` it was for), or `None` once an
 attempt is accepted. `hook.created_by` names who created it or last changed its
@@ -4082,6 +4095,50 @@ The cancel is never sent twice for you. An answer to it that the SDK cannot
 read is a `MandalaError`, not a cancellation: read `closure()` to see where the
 account stands.
 
+### Account policy
+
+`client.account.policy()` reads the account's policy switches: restrictions an
+owner turns on for everyone on the account, every API key and every connected
+app. `client.account.update_policy(...)` turns them on or off. `AsyncClient`
+has the same two methods.
+
+```python
+policy = client.account.policy()
+print(policy.disable_agent, policy.disable_snapshot_schedules, policy.require_mfa)
+
+policy = client.account.update_policy(disable_snapshot_schedules=True)
+if policy.pending:
+    # Hosts still to confirm, by switch: read the policy again to see it clear.
+    print("waiting on", policy.pending)
+```
+
+| Switch | When on |
+|---|---|
+| `disable_agent` | Every built-in agent path is refused (`PermissionDeniedError`, `code` `AGENT_DISABLED_BY_POLICY`) before anything is sent to a model provider. A run already going stops at its next model call. |
+| `disable_snapshot_schedules` | Setting a snapshot schedule is refused (`SNAPSHOT_SCHEDULES_DISABLED_BY_POLICY`), and the schedules already set take no snapshot. Manual snapshots still work, and a schedule can still be deleted. |
+| `require_mfa` | Anyone on the account without two-factor authentication is refused by every credential of theirs (`MFA_REQUIRED`) until they set it up in the dashboard, under Settings, Security. |
+
+Any role can read the switches, so a member whose call was refused can see
+why. `locked_by_operator` lists the switches Mandala set, which only Mandala
+support can turn off. `pending` names a switch the hosts have not all
+confirmed yet, with how many have not; today only `disable_snapshot_schedules`
+can be there, after it is turned on or off.
+
+`update_policy()` sends only the switches you name. Naming none, or a value
+that is not a real `bool`, is a `ValueError` before anything is sent. It is for
+owners, with an account-wide credential: a member, a viewer, or a key confined
+to a workspace or to computers is refused with `PermissionDeniedError`. The
+other refusals change nothing in the request:
+
+| Error | `code` | Meaning |
+|---|---|---|
+| `PermissionDeniedError` | `POLICY_LOCKED` | The switch was set by Mandala (`locked_by_operator`), so only Mandala support can turn it off. |
+| `PermissionDeniedError` | `MFA_NOT_ENROLLED` | Turning `require_mfa` on needs two-factor authentication set up for the person making the change first. |
+| `UnavailableError` (503) | none | The change could not be written to the audit trail, so nothing was applied. Send it again. |
+
+Every change is on the [audit log](#audit-log) as a `policy.changed` entry, one
+per switch that moved.
+
 ### Who you are, and API keys
 
 `client.account.whoami()` answers who the client's credential is: the person
@@ -4179,8 +4236,10 @@ saying how many, and nothing is deleted or revoked. Move the computers with
 `computer.move_to_workspace(destination_id)` or delete them, and explicitly delete the active
 secrets before retrying. An active-secret refusal has `reason="unsupported"`
 and is not retried automatically. Deleted
-secrets do not block workspace deletion, but still count toward the account's
-lifetime limit of 1000 secrets. If the platform cannot confirm the workspace is
+secrets do not block workspace deletion; one that a computer, credential
+gateway or egress proxy still uses keeps counting toward the account's limit of
+1000 secrets until nothing uses it, and one nothing uses frees its place at
+once. If the platform cannot confirm the workspace is
 empty, the answer is
 `UnavailableError` (503), also with nothing deleted; try again shortly.
 
@@ -4871,8 +4930,8 @@ the class the platform's own 413 arrives as, and that local one is also a
 `PlanLimitError`'s message names the limit that was hit.
 
 Its `code` says which kind of refusal it was, and so do those of the other
-statuses on a trial. None of these has a class of its own, and none is
-`is_transient()`:
+statuses on a trial, a macOS computer, encrypted storage and the account's
+policy. None of these has a class of its own, and none is `is_transient()`:
 
 | `code` | Status | Means |
 |---|---|---|
@@ -4881,9 +4940,14 @@ statuses on a trial. None of these has a class of its own, and none is
 | `TRIAL_CREATES_USED` | 402 | the trial has launched all the computers it may |
 | `TRIAL_CREATE_PENDING` | 409 | the trial's computer is still being created. It clears by itself: wait for that computer. Do not create again on a timer, which could make a second one |
 | `TRIAL_FULL` | 503 | every trial slot is taken. Nothing was sent and nothing used up, so send it again after `retry_after` |
-| `TRIAL_UNAVAILABLE` | 503 | trials are paused right now. Nothing was sent and nothing used up |
+| `TRIAL_UNAVAILABLE` | 503 | trials are paused right now. Nothing was sent and nothing used up. `trial_unavailable(err)` tells this and `TRIAL_FULL` apart from every other 503 |
 | `STORAGE_OVER_PLAN` | 402 | the account stores more than its plan allows: a create, clone, start, restart or restore is refused until it fits again. Delete snapshots or computers, or choose a larger plan |
 | `MACOS_LICENCE_REQUIRED` | 403 | a macOS computer asked to start, restart, restore or resume on an account that has not accepted Apple's macOS licence: an owner accepts it on the Billing page, then the same request succeeds |
+| `MACOS_PLAN_REQUIRED` | 403 | a macOS computer asked to come up on an account whose plan macOS does not run on (it runs on pay as you go and the Internal plan). Final until the plan changes: sending it again does not help |
+| `store_not_encrypted` | 409 | a create, clone or build would have placed a new computer on a host not verified right now as encrypting its storage. Nothing was done and the source is unchanged; a later retry may work, or contact support |
+| `MFA_REQUIRED` | 403 | the account requires two-factor authentication and the person this credential acts for has not set it up. It carries `reason` `revoked`, but no new credential is needed: they set it up in the dashboard, under Settings, Security, and the same credential works again |
+| `AGENT_DISABLED_BY_POLICY` | 403 | the built-in agent is turned off for the account (`disable_agent`, see [Account policy](#account-policy)); nothing was sent to a model provider |
+| `SNAPSHOT_SCHEDULES_DISABLED_BY_POLICY` | 403 | snapshot schedules are turned off for the account (`disable_snapshot_schedules`); manual snapshots still work |
 
 `MoveRequiredError` is a 409 that does **not** clear, and it is a subclass
 of `ConflictError` so that an `except ConflictError` written before it existed
@@ -5318,8 +5382,10 @@ saying how many, and nothing is deleted or revoked. Move its computers with
 `move COMPUTER --workspace ID|unassigned` or delete them, and explicitly delete its active
 secrets first. A secret refusal preserves `reason: "unsupported"` in `--json`
 output and is not retried automatically.
-Deleted secrets do not block workspace deletion, but still count toward the
-account's lifetime limit of 1000 secrets.
+Deleted secrets do not block workspace deletion; one that a computer,
+credential gateway or egress proxy still uses keeps counting toward the
+account's limit of 1000 secrets until nothing uses it, and one nothing uses
+frees its place at once.
 
 `workspaces use WORKSPACE [--profile NAME]` saves a default workspace, by name
 or id, for a saved profile (`--profile`, else `MANDALA_PROFILE`, else the
@@ -5624,6 +5690,14 @@ answering a `GuestTokenSettingChange` whose `revoked` says how many. The async
 client has the same methods. From a shell, `mandala-py guest-token dev` shows
 the setting and `mandala-py guest-token dev off` (or `on`) switches it.
 
+A guest token may not run a command (`exec`), send input, or write a file or an
+upload to the computer, nor open a browser connection or change the computer's
+SSH setting: those calls raise `PermissionDeniedError` (403), so use an API key
+for them. Besides expiring, and being revoked when the setting is turned off, a
+token ends early when an API key or connected app that could reach the computer
+is revoked or the key expires, and no new one is issued there for ten minutes
+after.
+
 ## Relationship to the other clients
 
 | | |
@@ -5651,6 +5725,7 @@ several names. Where a client has no way to do it, the cell says so with —.
 | Credential gateway | `credentialGatewayBindings()`, `createCredentialGatewayBinding({ secretId, origin, pathPrefix, methods, authHeader })`, `deleteCredentialGatewayBinding(bindingId)` | `client.credential_gateway.list(id)`, `.create(id, secret_id=…, origin=…, path_prefix=…, methods=…, auth_header=…)`, `.delete(id, binding_id)`; also handle methods | `list_credential_gateway_bindings`, `create_credential_gateway_binding`, `delete_credential_gateway_binding` | `computers gateway list`, `create`, `rm` | — |
 | Read the account's audit log | `account.auditLog.list({ … })`, `account.auditLog.export({ … })` | `account.audit_log.list(…)`, `account.audit_log.export(…)` | `list_audit_log` | — | — |
 | Read a pending account closure, and cancel it | `account.closure()`, `account.cancelClosure()` | `account.closure()`, `account.cancel_closure()` | — | `closure get`, `closure cancel` | `closure get`, `closure cancel` |
+| Read and change the account's policy switches | `account.policy()`, `account.updatePolicy({ … })` | `account.policy()`, `account.update_policy(…)` | — | — | — |
 
 ## Design notes
 

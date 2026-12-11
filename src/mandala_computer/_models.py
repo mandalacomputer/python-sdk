@@ -40,6 +40,7 @@ __all__ = [
     "AccountLimits",
     "AccountPerComputer",
     "AccountPlan",
+    "AccountPolicy",
     "AccountQuota",
     "AccountRemaining",
     "AccountUsage",
@@ -3746,7 +3747,12 @@ class WebhookDelivery:
     #: ``"delivered"`` (a 2xx came back), ``"exhausted"`` (eight attempts
     #: failed) or ``"dropped"`` (the subscription was disabled or deleted
     #: first, or paused while the person it answers for is suspended — see
-    #: :attr:`Webhook.enabled`).
+    #: :attr:`Webhook.enabled` — or its queue was full: 10,000 unfinished
+    #: deliveries). Events dropped while the queue is full are ONE ``dropped``
+    #: delivery per stretch, for the first of them, whose :attr:`last_error`
+    #: is ``queue full`` or, once it stands for more than one,
+    #: ``queue full: N events dropped``: match on the ``queue full`` prefix and
+    #: read the count from it rather than counting rows.
     state: str
     #: How many times it has been sent. Eight is the last.
     attempts: int
@@ -3762,7 +3768,9 @@ class WebhookDelivery:
     #: An **open** set, not an enumeration. What a delivery failed on is most
     #: often the transport — ``timeout``, ``dns``, ``refused``, ``reset``,
     #: ``unreachable``, ``tls``, ``redirect``, ``address refused``, ``status
-    #: NNN`` — and a ``dropped`` delivery says why it was dropped. The platform
+    #: NNN`` — and a ``dropped`` delivery says why it was dropped (``queue
+    #: full``, or ``queue full: N events dropped`` for a stretch of them; see
+    #: :attr:`state`). The platform
     #: documents that other values are possible, and some read as a prefix and a
     #: cause (``attempt failed: …``, ``settle failed: …``). New
     #: wordings arrive without warning, because this field describes an operator's
@@ -3986,6 +3994,14 @@ class GuestTokenSetting:
     more than the member role, without an API key on its disk. It works for
     one hour. A program fetches one from :attr:`token_url` with the header
     ``Mandala-Metadata: true``. On by default.
+
+    It may not run a command (``exec``), send input, or write a file or an
+    upload to the computer, nor open a browser connection or change the
+    computer's SSH setting: those are a
+    :class:`~mandala_computer.PermissionDeniedError` (403); use an API key for
+    them. It ends early when an API key or connected app that could reach the
+    computer is revoked or the key expires, and no new one is issued there for
+    ten minutes after.
 
     Read strictly: an answer whose ``enabled`` is not a boolean raises
     :class:`~mandala_computer.MandalaError` rather than reading as off, since
@@ -4763,8 +4779,10 @@ class SecretLimits:
     #: How many secrets the account may hold at once, across every workspace.
     #: Deleting one frees a place.
     active_per_account: int
-    #: How many the account may create over its lifetime, deleted ones included.
-    #: Deleting does not free a place; support can raise it.
+    #: How many secrets the account may hold counting deleted ones still kept.
+    #: A secret nothing uses is removed when it is deleted and frees its place
+    #: at once; one a computer, credential gateway or egress proxy still uses
+    #: keeps counting until nothing uses it any more.
     created_per_account: int
 
     @classmethod
@@ -6265,6 +6283,66 @@ class AccountClosureCancelled:
             purge_at=closure.purge_at,
             cancellable=closure.cancellable,
             renewal=renewal,
+            raw=dict(d),
+        )
+
+
+@dataclass(frozen=True)
+class AccountPolicy:
+    """The account's policy switches: restrictions an owner turns on for
+    everyone on the account, every API key and every connected app. From
+    :meth:`~mandala_computer.Account.policy` and
+    :meth:`~mandala_computer.Account.update_policy`."""
+
+    #: Whether the built-in agent is turned off for the whole account: every
+    #: agent path is refused before anything is sent to a model provider, with
+    #: a :class:`~mandala_computer.PermissionDeniedError` whose ``code`` is
+    #: ``AGENT_DISABLED_BY_POLICY``.
+    disable_agent: bool
+    #: Whether snapshot schedules are turned off for the whole account:
+    #: setting one is refused (``SNAPSHOT_SCHEDULES_DISABLED_BY_POLICY``) and
+    #: the ones already set take no snapshot. Manual snapshots still work.
+    disable_snapshot_schedules: bool
+    #: Whether two-factor authentication is required of everyone on the
+    #: account: a person without it is refused by every credential of theirs,
+    #: with ``code`` ``MFA_REQUIRED``, until they set it up.
+    require_mfa: bool
+    #: The switches Mandala set, which only Mandala support can turn off. An
+    #: owner turning one of them off is refused with ``POLICY_LOCKED``.
+    locked_by_operator: tuple[str, ...]
+    #: Switches the hosts have not all confirmed yet, each with how many hosts
+    #: are outstanding: today only ``disable_snapshot_schedules`` can be here,
+    #: after it is turned on or off. Empty once every host running one of the
+    #: account's computers has confirmed; read the policy again to see it clear.
+    pending: Mapping[str, int]
+    raw: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)
+
+    @classmethod
+    def from_api(cls, d: Mapping[str, Any], where: str = "GET account/policy") -> AccountPolicy:
+        """Strict on every documented field: a caller reads this to know
+        whether a restriction is in force, and a switch this client could not
+        read handed back as off, or a ``pending`` it could not read handed back
+        as empty, would be a fact nobody stated. Unknown extra fields (a later
+        switch) stay in :attr:`raw`."""
+        if not isinstance(d, Mapping):
+            raise MandalaError(f"{where}: expected an account policy")
+        locked = d.get("locked_by_operator")
+        if not isinstance(locked, list) or not all(isinstance(n, str) and n for n in locked):
+            raise MandalaError(f"{where}: locked_by_operator is not a list of policy names")
+        pending = d.get("pending")
+        if not isinstance(pending, Mapping):
+            raise MandalaError(f"{where}: pending is missing or not an object")
+        counts: dict[str, int] = {}
+        for name in pending:
+            if not isinstance(name, str) or not name:
+                raise MandalaError(f"{where}: pending names a policy that is not a string")
+            counts[str.__str__(name)] = _ledger_int(pending, name, f"{where}: pending")
+        return cls(
+            disable_agent=_strict_bool(d, "disable_agent", where),
+            disable_snapshot_schedules=_strict_bool(d, "disable_snapshot_schedules", where),
+            require_mfa=_strict_bool(d, "require_mfa", where),
+            locked_by_operator=tuple(str.__str__(n) for n in locked),
+            pending=counts,
             raw=dict(d),
         )
 

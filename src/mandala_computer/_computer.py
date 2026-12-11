@@ -3552,6 +3552,14 @@ class Computer(ComputerFields):
         computer, without an API key on its disk. It works for one hour, and a
         copy taken off the computer works from anywhere until then. On by
         default.
+
+        A guest token may not run a command (``exec``), send input, or write a
+        file or an upload to the computer, nor open a browser connection or
+        change the computer's SSH setting: those calls raise
+        :class:`~mandala_computer.PermissionDeniedError` (403), so use an API
+        key for them. Besides expiring, a token ends early when an API key or
+        connected app that could reach the computer is revoked or the key
+        expires, and no new one is issued there for ten minutes after.
         """
         path = _api.computer_guest_token(self.id)
         data = self._t.json_object("GET", path)

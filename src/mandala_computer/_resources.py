@@ -39,6 +39,7 @@ from ._exceptions import (
 from ._models import (
     AccountClosure,
     AccountClosureCancelled,
+    AccountPolicy,
     AccountQuota,
     ApiKey,
     ApiKeyCreated,
@@ -1952,9 +1953,9 @@ class AuditLog:
 
 
 class Account:
-    """Instantaneous account-wide quota, who the credential is, and whether the
-    account is scheduled to be closed; historical metering is on Usage. The
-    audit log is :attr:`audit_log`."""
+    """Instantaneous account-wide quota, who the credential is, whether the
+    account is scheduled to be closed, and its policy switches; historical
+    metering is on Usage. The audit log is :attr:`audit_log`."""
 
     def __init__(self, transport: Transport) -> None:
         self._t = transport
@@ -2035,6 +2036,66 @@ class Account:
         """
         return AccountClosureCancelled.from_api(
             self._t.json_object("POST", _api.ACCOUNT_CLOSURE_CANCEL)
+        )
+
+    def policy(self) -> AccountPolicy:
+        """The account's policy switches: restrictions an owner turns on for
+        everyone on the account, every API key and every connected app
+        (``disable_agent``, ``disable_snapshot_schedules``, ``require_mfa``).
+
+        Any role can read them, so a member whose call was refused can see why.
+        A switch in ``locked_by_operator`` was set by Mandala and only Mandala
+        support can turn it off. ``pending`` names a switch the hosts have not
+        all confirmed yet, with how many have not.
+        """
+        return AccountPolicy.from_api(self._t.json_object("GET", _api.ACCOUNT_POLICY))
+
+    def update_policy(
+        self,
+        *,
+        disable_agent: bool | None = None,
+        disable_snapshot_schedules: bool | None = None,
+        require_mfa: bool | None = None,
+    ) -> AccountPolicy:
+        """Turn policy switches on (``True``) or off (``False``), and answer the
+        switches after the change.
+
+        Only the switches you name are sent; the rest are left as they are.
+        Naming none, or a value that is not a real ``bool``, is a
+        ``ValueError`` before anything is sent.
+
+        OWNERS ONLY, WITH AN ACCOUNT-WIDE CREDENTIAL. A member or viewer is
+        refused with :class:`~mandala_computer.PermissionDeniedError`, and so
+        is a key confined to a workspace or to computers (403, no ``code``).
+        The other refusals, told apart by the error's ``code``, change nothing
+        in the request:
+
+        - :class:`~mandala_computer.PermissionDeniedError` ``POLICY_LOCKED``:
+          the switch was set by Mandala (``locked_by_operator``), so only
+          Mandala support can turn it off.
+        - :class:`~mandala_computer.PermissionDeniedError`
+          ``MFA_NOT_ENROLLED``: turning ``require_mfa`` on needs two-factor
+          authentication set up for the person making the change first.
+        - :class:`~mandala_computer.UnavailableError` (503): the change could
+          not be written to the audit trail, so nothing was applied. Send it
+          again.
+
+        Turning ``disable_agent`` on stops a run that is already going at its
+        next model call. Turning ``disable_snapshot_schedules`` on stops the
+        schedules already set from taking snapshots; until every host running
+        one of the account's computers has confirmed, the answer's ``pending``
+        names the switch with how many have not (the same when turning it
+        off). Read :meth:`policy` again to see it clear. Every change is
+        recorded on the audit log as a ``policy.changed`` entry, one per
+        switch that moved.
+        """
+        body = _api.account_policy_body(
+            disable_agent=disable_agent,
+            disable_snapshot_schedules=disable_snapshot_schedules,
+            require_mfa=require_mfa,
+        )
+        return AccountPolicy.from_api(
+            self._t.json_object("PATCH", _api.ACCOUNT_POLICY, json=body), "PATCH account/policy"
         )
 
 
@@ -2279,6 +2340,12 @@ class Webhooks:
         :attr:`~mandala_computer.WebhookDelivery.is_finished`. A disabled
         subscription is a :class:`~mandala_computer.ConflictError`; enable it
         first.
+
+        A test sent while the subscription's queue is full (10,000 unfinished
+        deliveries) is answered with a delivery that is already ``dropped``,
+        with :attr:`~mandala_computer.WebhookDelivery.last_error` starting
+        ``queue full``, and is never sent: check
+        :attr:`~mandala_computer.WebhookDelivery.state` before waiting on it.
         """
         data = self._t.json_object("POST", _api.webhook_action(webhook_id, "test"))
         return WebhookDelivery.from_api(data)
@@ -2296,8 +2363,13 @@ class Webhooks:
         its newest attempt: the newest hundred, unless ``limit`` (1 to 100)
         says fewer.
 
-        Finished deliveries are kept for seven days after they were queued;
-        pending ones until they finish. This is where an ``exhausted`` delivery
+        Finished deliveries are kept until seven days after they were queued,
+        and at most the newest 200 in each finished state (``delivered``,
+        ``exhausted``, ``dropped``), so on a busy subscription one can go
+        within minutes; pending ones are kept until they finish. Events dropped
+        while the queue is full are one ``dropped`` delivery per stretch, for
+        the first of them, whose ``last_error`` counts them (``queue full: N
+        events dropped``). This is where an ``exhausted`` delivery
         shows up — nothing is dropped silently while the account is active. A
         delivery exhausts about fourteen hours after it was queued, so on a busy
         subscription it is far from the newest: pass ``state="exhausted"`` (or
@@ -2305,8 +2377,9 @@ class Webhooks:
         back with ``before``, the :attr:`~mandala_computer.WebhookDelivery.id`
         of the last delivery of the previous page. A page shorter than
         ``limit`` is the last one. A ``before`` that is not a delivery to this
-        subscription, or one pruned since, is an
-        :class:`~mandala_computer.APIError` (400). A ``limit`` outside 1 to 100,
+        subscription, or one pruned since (under either limit), is an
+        :class:`~mandala_computer.APIError` (400): start again from the newest
+        page. A ``limit`` outside 1 to 100,
         or a ``state`` not among those five, is a ``ValueError`` before
         anything is sent.
         """
@@ -2614,8 +2687,12 @@ class Secrets:
         ``name`` is up to 60 characters with no control characters, unique in
         its scope — a name already taken is a
         :class:`~mandala_computer.ConflictError`. ``value`` is 1 to 4096 bytes
-        of UTF-8. The account may hold 100 secrets at once and create 1000 over
-        its lifetime, deleted ones included; past either is a 400.
+        of UTF-8. The account may hold 100 secrets at once, and 1000 counting
+        deleted ones still kept; past either is a 400. A deleted secret nothing
+        uses frees its place under the 1000 at once; one a computer, credential
+        gateway or egress proxy still uses keeps counting until nothing uses
+        it, so at that limit remove deleted secrets from whatever still names
+        them.
 
         Not safe to send again blind if it answers 503: it may have been
         stored. Read the list before retrying.
@@ -2924,8 +3001,9 @@ class Workspaces:
         with :meth:`~mandala_computer.Computer.move_to_workspace` or delete
         them, and explicitly delete the active secrets before retrying. An active-secret refusal has
         ``reason="unsupported"`` and is not retried automatically.
-        Deleted secrets do not block workspace deletion, but still count toward
-        the account's lifetime limit of 1000 secrets. If the platform cannot
+        Deleted secrets do not block workspace deletion; one that a computer,
+        credential gateway or egress proxy still uses keeps counting toward the
+        account's limit of 1000 secrets until nothing uses it. If the platform cannot
         confirm the workspace is empty, the answer is an
         :class:`~mandala_computer.UnavailableError` (503), also with nothing
         deleted; try again shortly. On success every API key confined to the
