@@ -9,6 +9,59 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+### Added
+
+- `client.account.policy()` and `client.account.update_policy(...)` (and the
+  same on `AsyncClient`): the account's policy switches (`disable_agent`,
+  `disable_snapshot_schedules`, `require_mfa`), with `locked_by_operator` and
+  `pending`, the switches the hosts have not all confirmed yet. Any role can
+  read them; changing them is for owners with an account-wide credential.
+  `update_policy()` sends only the switches named, each a real `bool`, and
+  refuses a call that names none before anything is sent. A refusal keeps its
+  class and carries the platform's `code`: `POLICY_LOCKED` (a switch Mandala
+  set) or `MFA_NOT_ENROLLED`. An answer that cannot be read is refused rather
+  than guessed. New frozen model `AccountPolicy`. Both routes were listed as
+  not wrapped yet; they are now.
+- `trial_unavailable(err)`: whether a free trial's create, start or restart
+  was refused before it was sent anywhere (a 503 `UnavailableError` with
+  `code` `TRIAL_FULL` or `TRIAL_UNAVAILABLE`, a string `error`, no
+  `operation_id`, not reached through a redirect), so nothing happened and
+  nothing was used up. The TypeScript SDK's `trialUnavailable` has the same
+  rules.
+
+### Changed
+
+- The secret limits no longer describe the 1000 as a lifetime limit.
+  `SecretLimits.created_per_account`, `secrets.create()`,
+  `workspaces.delete()` and the README now say what the platform does: the
+  1000 counts deleted secrets still kept. A deleted secret nothing uses frees
+  its place at once; one a computer, credential gateway or egress proxy still
+  uses keeps counting until nothing uses it.
+- Guest tokens: `guest_token_setting()`, `GuestTokenSetting` and a README
+  section say that a guest token may not run a command (`exec`), send input,
+  or write a file or an upload (a 403 `PermissionDeniedError`; use an API key
+  for those), and that it ends early when an API key or connected app that
+  could reach the computer is revoked or the key expires, with no new one
+  issued there for ten minutes after.
+- Webhook deliveries: `webhooks.deliveries()`, `WebhookDelivery.state` and
+  `last_error`, `webhooks.test()` and the README now say that finished
+  deliveries are kept at most the newest 200 in each finished state as well as
+  seven days (a pruned `before` is a 400: start again from the newest page),
+  that a full queue (10,000 unfinished deliveries) drops a stretch of events as
+  one `dropped` delivery whose `last_error` is `queue full` or
+  `queue full: N events dropped`, and that a test sent to a full queue comes
+  back already `dropped`.
+- Error codes documented on `PermissionDeniedError`, `ConflictError` and in the
+  README: `MACOS_PLAN_REQUIRED` (403, final until the plan changes),
+  `store_not_encrypted` (409: nothing was done, a later retry may work),
+  `MFA_REQUIRED` (403 with `reason` `revoked`, cleared by setting up
+  two-factor authentication), `AGENT_DISABLED_BY_POLICY` and
+  `SNAPSHOT_SCHEDULES_DISABLED_BY_POLICY` (403, `unsupported`).
+- The 0.30.0 entry for `Computer.disk_encrypted` described encrypted storage
+  as something an account can require, refused on restore and move too. It is
+  a platform-wide rule, refused only on create, clone and build; the entry is
+  corrected.
+
 ## [0.31.0] - 2026-12-10
 
 ### Added
@@ -61,9 +114,11 @@ This is the summary you read to decide whether to upgrade.
 - `Computer.disk_encrypted`: whether the computer's disk is on encrypted
   storage. `True` or `False` as the platform reports it, and `None` when it
   could not say (the computer's host was not reachable, or an older platform).
-  An account can require that its computers are stored only on encrypted
-  storage; a create, clone, restore, build or move that cannot meet that is
-  refused with `code` `store_not_encrypted`.
+  The platform makes new computers only on hosts verified as encrypting
+  their storage; a create, clone or build that cannot meet that is refused
+  with `code` `store_not_encrypted` (corrected in [Unreleased]: this entry
+  first described it as an account setting that also covered restore and
+  move).
 
 ## [0.29.0] - 2026-12-08
 

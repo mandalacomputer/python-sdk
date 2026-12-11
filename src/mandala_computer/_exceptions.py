@@ -43,6 +43,7 @@ __all__ = [
     "UnavailableError",
     "is_transient",
     "suspend_not_started",
+    "trial_unavailable",
 ]
 
 
@@ -395,7 +396,40 @@ class PermissionDeniedError(APIError):
     asked to come up (a start, restart, restore or resume) on an account that
     has not accepted Apple's macOS licence. An owner of the account accepts it
     on the Billing page; the same request then succeeds. Sending it again
-    before that is refused the same way."""
+    before that is refused the same way.
+
+    ``MACOS_PLAN_REQUIRED`` is a macOS computer asked to come up on an account
+    whose plan is not one macOS runs on (pay as you go, or the Internal plan).
+    It is final until the account's plan changes; sending it again does not
+    help.
+
+    The account's policy switches (:meth:`~mandala_computer.Account.policy`)
+    refuse with a ``code`` too:
+
+    - ``MFA_REQUIRED``: the account requires two-factor authentication and the
+      person this credential acts for has not set it up. It applies to every
+      API key and connected app of theirs on the account. They set it up in
+      the dashboard, under Settings, Security; the same credential then works
+      again. It carries :attr:`~APIError.reason` ``revoked``, yet no new
+      credential is needed and no role changed.
+    - ``AGENT_DISABLED_BY_POLICY``: the built-in agent is turned off for the
+      account (``disable_agent``), so nothing was sent to a model provider.
+    - ``SNAPSHOT_SCHEDULES_DISABLED_BY_POLICY``: snapshot schedules are turned
+      off for the account (``disable_snapshot_schedules``). Manual snapshots
+      still work, and a schedule can still be deleted.
+    - ``POLICY_LOCKED``: from
+      :meth:`~mandala_computer.Account.update_policy`, a switch Mandala set
+      (``locked_by_operator``) that only Mandala support can turn off.
+      Nothing in the request was applied.
+    - ``MFA_NOT_ENROLLED``: from
+      :meth:`~mandala_computer.Account.update_policy`, turning
+      ``require_mfa`` on needs two-factor authentication set up for the person
+      making the change first. Nothing was applied.
+
+    The two ``_BY_POLICY`` refusals carry ``reason`` ``unsupported``: waiting
+    does not change them. An owner can turn the switch off in Settings, under
+    Policies, or with :meth:`~mandala_computer.Account.update_policy`, unless
+    Mandala set it."""
 
 
 class NotFoundError(APIError):
@@ -1000,6 +1034,11 @@ class ConflictError(APIError):
       many as its plan allows). Webhooks at the account's subscription cap, a
       test of a disabled webhook, an SSH key already registered and the SSH key
       limit are the same kind: none carries a ``reason``.
+    - ``code`` ``store_not_encrypted``: a new computer, a clone or a build
+      would have been placed on a host not verified right now as encrypting
+      its storage, and the platform makes new computers only on verified
+      hosts. Nothing was done and the source is unchanged; a later retry may
+      work, or contact support.
 
     :func:`is_transient` answers ``False`` for a 409 with no word, unless its
     ``code`` is ``idempotency_in_progress`` or ``WORKSPACE_MOVING``, which the
@@ -1662,6 +1701,41 @@ def suspend_not_started(err: BaseException) -> bool:
         return False
     body = err.body
     return isinstance(body, dict) and body.get("suspend_outcome") == _SUSPEND_NOT_STARTED
+
+
+#: The ``code`` values of a free trial's create, start or restart refused
+#: before it was sent anywhere.
+_TRIAL_UNAVAILABLE_CODES = frozenset({"TRIAL_FULL", "TRIAL_UNAVAILABLE"})
+
+
+def trial_unavailable(err: BaseException) -> bool:
+    """Whether this is a free trial's create, start or restart refused before
+    it was sent anywhere.
+
+    An :class:`UnavailableError` (503) whose ``code`` is ``TRIAL_FULL`` (every
+    trial slot is in use; :attr:`~APIError.retry_after` says when to ask
+    again) or ``TRIAL_UNAVAILABLE`` (trials are paused). Nothing happened and
+    nothing was used up, unlike every other ``503`` answered to a change,
+    whose outcome is unknown, so there is nothing to look for or clean up.
+
+    :func:`is_transient` still answers ``False``: only one of the two clears
+    in seconds, and sending a create again is the caller's decision. Read
+    from the top of the body only, and never on an answer reached through a
+    redirect, which answers another request than the one sent. A body that
+    names an ``operation_id`` is evidence something was sent, and is not
+    this; nor is one without a string ``error``.
+    """
+    if not isinstance(err, UnavailableError) or err.status != 503 or err._redirected:
+        return False
+    body = err.body
+    if not isinstance(body, dict):
+        return False
+    code = body.get("code")
+    if not isinstance(code, str) or code not in _TRIAL_UNAVAILABLE_CODES:
+        return False
+    if not isinstance(body.get("error"), str):
+        return False
+    return body.get("operation_id") is None
 
 
 #: The 409 ``code`` values a wait gives up on at once, whatever else the body

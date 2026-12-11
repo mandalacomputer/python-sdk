@@ -105,6 +105,9 @@ ACCOUNT_AUDIT_EXPORT = "account/audit/export"
 ACCOUNT_CLOSURE = "account/closure"
 #: Cancels a scheduled closure. Takes no body.
 ACCOUNT_CLOSURE_CANCEL = "account/closure/cancel"
+#: The account's policy switches: read with GET (any role), change with PATCH
+#: (owners, with an account-wide credential).
+ACCOUNT_POLICY = "account/policy"
 #: The most entries one audit log page holds, and how many it holds when
 #: ``limit`` is left out.
 AUDIT_LOG_PAGE_MAX = 200
@@ -3841,6 +3844,32 @@ def ssh_access_body(enabled: object) -> dict[str, Any]:
 def computer_guest_token(computer_id: str) -> str:
     """A computer's guest-token setting: read with GET, switch with PUT."""
     return computer_action(computer_id, "guest-token")
+
+
+def account_policy_body(
+    *,
+    disable_agent: object = None,
+    disable_snapshot_schedules: object = None,
+    require_mfa: object = None,
+) -> dict[str, Any]:
+    """``PATCH account/policy``: only the switches named, each a real bool.
+
+    ``"false"`` must not turn a restriction on, nor ``0`` off. Naming none is
+    refused here rather than sent, because the platform refuses it too and a
+    call that changes nothing is never what a caller meant.
+    """
+    named = {
+        "disable_agent": disable_agent,
+        "disable_snapshot_schedules": disable_snapshot_schedules,
+        "require_mfa": require_mfa,
+    }
+    body = {key: flag(value, key) for key, value in named.items() if value is not None}
+    if not body:
+        raise ValueError(
+            "update_policy() needs at least one of disable_agent, "
+            "disable_snapshot_schedules or require_mfa"
+        )
+    return body
 
 
 def guest_token_body(enabled: object) -> dict[str, Any]:

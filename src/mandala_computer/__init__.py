@@ -123,6 +123,7 @@ from ._exceptions import (
     UnavailableError,
     is_transient,
     suspend_not_started,
+    trial_unavailable,
 )
 from ._executions import ExecutionMetadata, ExecutionOutput
 from ._models import (
@@ -134,6 +135,7 @@ from ._models import (
     AccountLimits,
     AccountPerComputer,
     AccountPlan,
+    AccountPolicy,
     AccountQuota,
     AccountRemaining,
     AccountUsage,
@@ -301,6 +303,7 @@ __all__ = [
     "AccountLimits",
     "AccountPerComputer",
     "AccountPlan",
+    "AccountPolicy",
     "AccountQuota",
     "AccountRemaining",
     "AccountUsage",
@@ -493,6 +496,7 @@ __all__ = [
     "__version__",
     "is_transient",
     "suspend_not_started",
+    "trial_unavailable",
     "verify",
 ]
 
