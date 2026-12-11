@@ -1728,7 +1728,10 @@ def trial_unavailable(err: BaseException) -> bool:
     if not isinstance(err, UnavailableError) or err.status != 503 or err._redirected:
         return False
     body = err.body
-    if not isinstance(body, dict) or body.get("code") not in _TRIAL_UNAVAILABLE_CODES:
+    if not isinstance(body, dict):
+        return False
+    code = body.get("code")
+    if not isinstance(code, str) or code not in _TRIAL_UNAVAILABLE_CODES:
         return False
     if not isinstance(body.get("error"), str):
         return False

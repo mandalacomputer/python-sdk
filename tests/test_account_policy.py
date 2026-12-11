@@ -180,6 +180,9 @@ def test_trial_unavailable_reads_a_trial_refused_before_sending(code: str) -> No
     [
         # Another 503 code.
         mc.UnavailableError("x", status=503, body={"error": "x", "code": "OTHER"}),
+        # A code that is not a string, even an unhashable one.
+        mc.UnavailableError("x", status=503, body={"error": "u", "code": {}}),
+        mc.UnavailableError("x", status=503, body={"error": "u", "code": []}),
         # No string error beside it.
         mc.UnavailableError("x", status=503, body={"error": {"m": "x"}, "code": "TRIAL_FULL"}),
         # Something was sent: the body names an operation.
