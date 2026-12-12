@@ -22,11 +22,19 @@ This is the summary you read to decide whether to upgrade.
   `timeout` (default 2700 seconds, since a large restore can take tens of
   minutes) and `poll`; `timeout` and `poll` are checked before anything is
   sent. `wait=False` returns the answer as soon as it lands. A `202` that
-  carries no `operation_id` has nothing to wait on and is returned as it is.
-  A second restore of the same computer while one runs is a `ConflictError`.
+  carries no usable `operation_id` has nothing to wait on: `wait=True` raises
+  `OutcomeUnknownError` (the restore may still be running; read the
+  computer), while `wait=False` returns the answer as it is. An error raised
+  while waiting (`TimeoutError`, `OperationFailedError`, a failed read) keeps
+  its class and carries the restore's `idempotency_key`, so a retry under it
+  gets the first restore's answer instead of starting a second restore. A
+  second restore of the same computer while one runs is a `ConflictError`.
 
 ### Added
 
+- `OutcomeUnknownError`, a `MandalaError` raised when the platform accepted a
+  call that this SDK was asked to wait for but named nothing to wait on. It
+  carries the answer as `ack` and the call's `idempotency_key`.
 - `LifecycleAck.accepted`: `True` when the platform answered `202`, the call
   accepted and still running at the answer, so a caller of
   `restore(..., wait=False)` knows to wait on `operation_id`. Defaults to

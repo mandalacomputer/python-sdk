@@ -509,13 +509,73 @@ def test_restore_without_waiting_reports_it_accepted_and_polls_nothing() -> None
     assert ack.operation_id == OP_ID
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        accepted(None),
+        httpx.Response(202, json={"ok": True, "operation_id": ""}),
+        httpx.Response(202, text="not json"),
+        httpx.Response(202),
+    ],
+)
 @respx.mock
-def test_restore_accepted_with_no_operation_returns_the_ack() -> None:
-    respx.post(RESTORE_URL).mock(return_value=accepted(None))
+def test_restore_accepted_with_no_operation_raises_outcome_unknown(answer: httpx.Response) -> None:
+    respx.post(RESTORE_URL).mock(return_value=answer)
     ops = respx.get(OP_PATH).mock(return_value=httpx.Response(200, json=RESTORE_RUNNING))
-    ack = client().snapshots.restore("snap-1")
+    with pytest.raises(mc.OutcomeUnknownError) as caught:
+        client().snapshots.restore("snap-1", idempotency_key="k-unknown")
     assert ops.call_count == 0
+    err = caught.value
+    assert isinstance(err, mc.MandalaError) and not isinstance(err, mc.APIError)
+    assert err.idempotency_key == "k-unknown"
+    assert (err.ack.accepted, err.ack.operation_id) == (True, None)
+    assert mc.is_transient(err) is False
+
+
+@respx.mock
+def test_restore_accepted_with_no_operation_without_waiting_returns_the_ack() -> None:
+    respx.post(RESTORE_URL).mock(return_value=accepted(None))
+    ack = client().snapshots.restore("snap-1", wait=False)
     assert (ack.accepted, ack.operation_id) == (True, None)
+
+
+@respx.mock
+def test_restore_wait_timeout_carries_the_key_and_a_retry_resends_it() -> None:
+    route = respx.post(RESTORE_URL).mock(return_value=accepted())
+    respx.get(f"{BASE}/operations/{OP_ID}").mock(
+        return_value=httpx.Response(200, json=RESTORE_RUNNING)
+    )
+    c = client()
+    with pytest.raises(mc.TimeoutError) as caught:
+        c.snapshots.restore("snap-1", timeout=0.01, poll=0.001)
+    first_key = route.calls.last.request.headers["Idempotency-Key"]
+    assert caught.value.idempotency_key == first_key
+    with pytest.raises(mc.TimeoutError):
+        c.snapshots.restore(
+            "snap-1", idempotency_key=caught.value.idempotency_key, timeout=0.01, poll=0.001
+        )
+    assert route.calls.last.request.headers["Idempotency-Key"] == first_key
+
+
+@respx.mock
+def test_restore_failure_while_waiting_carries_the_key() -> None:
+    respx.post(RESTORE_URL).mock(return_value=accepted())
+    respx.get(f"{BASE}/operations/{OP_ID}").mock(side_effect=sequence(RESTORE_FAILED))
+    with pytest.raises(mc.OperationFailedError) as caught:
+        client().snapshots.restore("snap-1", idempotency_key="k-failed", poll=0.001)
+    assert caught.value.idempotency_key == "k-failed"
+    assert caught.value.operation.id == OP_ID
+
+
+@respx.mock
+def test_restore_read_refused_while_waiting_keeps_its_class_and_carries_the_key() -> None:
+    respx.post(RESTORE_URL).mock(return_value=accepted())
+    respx.get(f"{BASE}/operations/{OP_ID}").mock(
+        return_value=httpx.Response(404, json={"error": "operation not found"})
+    )
+    with pytest.raises(mc.NotFoundError) as caught:
+        client().snapshots.restore("snap-1", idempotency_key="k-gone", poll=0.001)
+    assert caught.value.idempotency_key == "k-gone"
 
 
 @respx.mock
@@ -559,6 +619,57 @@ async def test_async_restore_finished_on_the_request_returns_at_once() -> None:
         ack = await aclient().snapshots.restore("snap-1")
         assert ops.call_count == 0
         assert ack.accepted is False
+
+
+async def test_async_restore_accepted_with_no_operation_raises_outcome_unknown() -> None:
+    with respx.mock:
+        respx.post(RESTORE_URL).mock(return_value=accepted(None))
+        ops = respx.get(OP_PATH).mock(return_value=httpx.Response(200, json=RESTORE_RUNNING))
+        with pytest.raises(mc.OutcomeUnknownError) as caught:
+            await aclient().snapshots.restore("snap-1", idempotency_key="k-unknown")
+        assert ops.call_count == 0
+        assert caught.value.idempotency_key == "k-unknown"
+        assert caught.value.ack.operation_id is None
+        ack = await aclient().snapshots.restore("snap-1", wait=False)
+        assert (ack.accepted, ack.operation_id) == (True, None)
+
+
+async def test_async_restore_wait_timeout_carries_the_key_and_a_retry_resends_it() -> None:
+    with respx.mock:
+        route = respx.post(RESTORE_URL).mock(return_value=accepted())
+        respx.get(f"{BASE}/operations/{OP_ID}").mock(
+            return_value=httpx.Response(200, json=RESTORE_RUNNING)
+        )
+        c = aclient()
+        with pytest.raises(mc.TimeoutError) as caught:
+            await c.snapshots.restore("snap-1", timeout=0.01, poll=0.001)
+        first_key = route.calls.last.request.headers["Idempotency-Key"]
+        assert caught.value.idempotency_key == first_key
+        with pytest.raises(mc.TimeoutError):
+            await c.snapshots.restore(
+                "snap-1", idempotency_key=caught.value.idempotency_key, timeout=0.01, poll=0.001
+            )
+        assert route.calls.last.request.headers["Idempotency-Key"] == first_key
+
+
+async def test_async_restore_failure_while_waiting_carries_the_key() -> None:
+    with respx.mock:
+        respx.post(RESTORE_URL).mock(return_value=accepted())
+        respx.get(f"{BASE}/operations/{OP_ID}").mock(side_effect=sequence(RESTORE_FAILED))
+        with pytest.raises(mc.OperationFailedError) as caught:
+            await aclient().snapshots.restore("snap-1", idempotency_key="k-failed", poll=0.001)
+        assert caught.value.idempotency_key == "k-failed"
+
+
+async def test_async_restore_read_refused_while_waiting_carries_the_key() -> None:
+    with respx.mock:
+        respx.post(RESTORE_URL).mock(return_value=accepted())
+        respx.get(f"{BASE}/operations/{OP_ID}").mock(
+            return_value=httpx.Response(404, json={"error": "operation not found"})
+        )
+        with pytest.raises(mc.NotFoundError) as caught:
+            await aclient().snapshots.restore("snap-1", idempotency_key="k-gone", poll=0.001)
+        assert caught.value.idempotency_key == "k-gone"
 
 
 async def test_async_restore_without_waiting_reports_it_accepted() -> None:

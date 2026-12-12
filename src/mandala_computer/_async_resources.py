@@ -134,6 +134,7 @@ from ._resources import (
     _agent_run_timed_out,
     _audit_export,
     _audit_window,
+    _keyed,
     _LastPoll,
     _launch_start_admitted,
     _named,
@@ -143,6 +144,7 @@ from ._resources import (
     _operation_settled,
     _operation_timed_out,
     _publish_refusal,
+    _restore_operation_to_wait_on,
     _usage_window,
     _wait_timed_out,
     classify_poll_failure,
@@ -779,18 +781,28 @@ class AsyncSnapshots:
         :attr:`~mandala_computer.LifecycleAck.accepted` says whether the
         restore was still running then, for
         ``await client.operations.wait(ack.operation_id)``. A ``202`` with no
-        ``operation_id`` has nothing to wait on and is returned as it is.
+        ``operation_id`` has nothing to wait on: ``wait=True`` raises
+        :class:`~mandala_computer.OutcomeUnknownError` and ``wait=False``
+        returns it as it is. An error raised while waiting keeps its class and
+        carries the restore's ``idempotency_key``; retry under that key, not a
+        new one.
         """
         check_wait_args(timeout, poll)
+        sent = _api.restore_headers(idempotency_key)
+        key = sent[_api.IDEMPOTENCY_KEY_HEADER]
         ack = LifecycleAck.from_response(
             await self._t.request(
-                "POST",
-                _api.snapshot_action(snapshot_id, "restore"),
-                headers=_api.restore_headers(idempotency_key),
+                "POST", _api.snapshot_action(snapshot_id, "restore"), headers=sent
             )
         )
-        if wait and ack.accepted and ack.operation_id is not None:
-            await AsyncOperations(self._t).wait(ack.operation_id, timeout=timeout, poll=poll)
+        if not (wait and ack.accepted):
+            return ack
+        op_id = _restore_operation_to_wait_on(ack, snapshot_id, key)
+        try:
+            await AsyncOperations(self._t).wait(op_id, timeout=timeout, poll=poll)
+        except MandalaError as err:
+            _keyed(err, key)
+            raise
         return ack
 
     async def clone(

@@ -3635,9 +3635,12 @@ long chain can take tens of minutes, so the SDK asks the platform to answer
 fails (`code` `restore_failed`, `lost`, ...). A platform that answers `200`
 has already finished. `wait=False` returns the answer at once, with
 `ack.accepted` saying whether the restore was still running. A `202` with no
-`operation_id` cannot be waited on and comes back with the restore still
-running. A second restore of the same computer while one runs is a
-`ConflictError`; retry it later.
+`operation_id` cannot be waited on: `wait=True` raises `OutcomeUnknownError`,
+since the restore may still be running; read the computer. An error raised
+while waiting carries the restore's `err.idempotency_key`; retry with
+`restore(snap.id, idempotency_key=err.idempotency_key)`, never a new key, or
+a second restore starts. A second restore of the same computer while one runs
+is a `ConflictError`; retry it later.
 
 A clone of a memory snapshot resumes the original's session, and is given an
 identity of its own before its network comes up — its own MAC and address, its

@@ -9,7 +9,7 @@ from urllib.parse import urljoin, urlsplit
 
 if TYPE_CHECKING:
     from ._agent import AgentFailed
-    from ._models import InputBatchResult, Operation
+    from ._models import InputBatchResult, LifecycleAck, Operation
 
 __all__ = [
     "APIError",
@@ -34,6 +34,7 @@ __all__ = [
     "OriginResponseError",
     "OriginTLSError",
     "OriginUnreachableError",
+    "OutcomeUnknownError",
     "PermissionDeniedError",
     "PlanLimitError",
     "RangeNotSatisfiableError",
@@ -1382,6 +1383,29 @@ class OperationFailedError(MandalaError):
         if self.detail:
             message += f" — {self.detail}"
         super().__init__(message)
+
+
+class OutcomeUnknownError(MandalaError):
+    """A call the platform accepted (``202``) whose end this SDK was asked to
+    wait for and cannot: the answer named no operation to wait on (OPL-6761).
+
+    Raised by :meth:`~mandala_computer.Snapshots.restore` with ``wait=True``
+    when the platform accepted the restore but its answer carried no usable
+    ``operation_id``. The restore may still be running, may have finished, or
+    may have failed; nothing here says which. Read the computer (its
+    ``status``) to see where it got to, or look the operation up with
+    ``operations.list(idempotency_key=err.idempotency_key)``. Sending the same
+    call again under :attr:`idempotency_key` does not start a second one.
+
+    Not an :class:`APIError`: the request succeeded. So :func:`is_transient`
+    says no to it.
+    """
+
+    def __init__(self, message: str, *, ack: LifecycleAck, idempotency_key: str) -> None:
+        super().__init__(message)
+        #: The platform's answer as it arrived; :attr:`LifecycleAck.raw` is its body.
+        self.ack = ack
+        self.idempotency_key = idempotency_key
 
 
 def is_transient(err: BaseException) -> bool:

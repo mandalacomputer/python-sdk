@@ -33,6 +33,7 @@ from ._exceptions import (
     MandalaError,
     NotFoundError,
     OperationFailedError,
+    OutcomeUnknownError,
     TimeoutError,
     _is_transient_for_poll,
 )
@@ -895,6 +896,27 @@ OPERATION_WAIT_POLL = 2.0
 RESTORE_WAIT_TIMEOUT = 2700.0
 
 
+def _restore_operation_to_wait_on(ack: LifecycleAck, snapshot_id: str, key: str) -> str:
+    """The operation an accepted restore is waited on through, or the
+    :class:`OutcomeUnknownError` that says there is none to wait on."""
+    if ack.operation_id is not None:
+        return ack.operation_id
+    raise OutcomeUnknownError(
+        f"the platform accepted the restore of snapshot {snapshot_id} but named no "
+        "operation to wait on, so whether it has finished is unknown; read the "
+        f"computer's status, or resend with idempotency_key={key!r} for its answer",
+        ack=ack,
+        idempotency_key=key,
+    )
+
+
+def _keyed(err: MandalaError, key: str) -> None:
+    """Give an error raised while waiting on a keyed call that call's key,
+    unless it already carries one, so the caller retries under the same key."""
+    if err.idempotency_key is None:
+        err.idempotency_key = key
+
+
 class Snapshots:
     def __init__(self, transport: Transport) -> None:
         self._t = transport
@@ -976,10 +998,21 @@ class Snapshots:
 
         The returned ack's ``operation_id`` names the operation the platform
         recorded for the restore. It is ``None`` where none could be recorded:
-        on a ``200`` the restore happened either way; on a ``202`` (rare) there
-        is nothing to wait on, so even with ``wait=True`` this returns the ack
-        with ``accepted=True`` and the restore still running — read the
-        computer's ``status`` to follow it.
+        on a ``200`` the restore happened either way. On a ``202`` (rare) there
+        is nothing to wait on, so with ``wait=True`` this raises
+        :class:`~mandala_computer.OutcomeUnknownError`, carrying the answer and
+        the idempotency key: the restore may still be running, so read the
+        computer's ``status`` before acting on it. ``wait=False`` returns that
+        ack as it is.
+
+        AN ERROR FROM THE WAIT CARRIES THE RESTORE'S KEY. A
+        :class:`~mandala_computer.TimeoutError`,
+        :class:`~mandala_computer.OperationFailedError` or a failed read while
+        waiting keeps its class, with ``err.idempotency_key`` set to the key
+        the restore was sent under. Retry with
+        ``restore(snapshot_id, idempotency_key=err.idempotency_key)``: the
+        platform answers it with the first restore's answer rather than
+        starting a second one. A retry under a new key starts a new restore.
 
         Every refusal is raised from the request itself, as before. A second
         restore of the same computer while one is running is a
@@ -988,15 +1021,19 @@ class Snapshots:
         or not ``wait`` is going to use them.
         """
         check_wait_args(timeout, poll)
+        sent = _api.restore_headers(idempotency_key)
+        key = sent[_api.IDEMPOTENCY_KEY_HEADER]
         ack = LifecycleAck.from_response(
-            self._t.request(
-                "POST",
-                _api.snapshot_action(snapshot_id, "restore"),
-                headers=_api.restore_headers(idempotency_key),
-            )
+            self._t.request("POST", _api.snapshot_action(snapshot_id, "restore"), headers=sent)
         )
-        if wait and ack.accepted and ack.operation_id is not None:
-            Operations(self._t).wait(ack.operation_id, timeout=timeout, poll=poll)
+        if not (wait and ack.accepted):
+            return ack
+        op_id = _restore_operation_to_wait_on(ack, snapshot_id, key)
+        try:
+            Operations(self._t).wait(op_id, timeout=timeout, poll=poll)
+        except MandalaError as err:
+            _keyed(err, key)
+            raise
         return ack
 
     def clone(
