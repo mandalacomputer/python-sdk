@@ -696,7 +696,9 @@ def auth_entry(socket_url: str) -> str:
 ```
 
 `c.events()` and `mandala terminal` do this for you when the flag is set, and
-open the URL as returned when it is not.
+open the URL as returned when it is not, the only form such a computer takes;
+that is refused from 2027-01-11 too, so check before then that the computers
+you use report `subprotocol_auth` `True`.
 
 `vnc` is `None` on a computer that came from `list()`. That is deliberate on the
 platform's side: a desktop credential in every list response is a credential in
