@@ -115,6 +115,7 @@ from ._resources import (
     EPHEMERAL_DOC,
     OPERATION_WAIT_POLL,
     OPERATION_WAIT_TIMEOUT,
+    RESTORE_WAIT_TIMEOUT,
     SECRET_SET_RETRIES,
     Account,
     AgentRuns,
@@ -133,8 +134,10 @@ from ._resources import (
     _agent_run_timed_out,
     _audit_export,
     _audit_window,
+    _keyed,
     _LastPoll,
     _launch_start_admitted,
+    _mark_interrupted,
     _named,
     _named_secret,
     _names_egress_credentials,
@@ -142,6 +145,7 @@ from ._resources import (
     _operation_settled,
     _operation_timed_out,
     _publish_refusal,
+    _restore_operation_to_wait_on,
     _usage_window,
     _wait_timed_out,
     classify_poll_failure,
@@ -759,22 +763,54 @@ class AsyncSnapshots:
         return Listing.of([Snapshot.from_api(s) for s in data or []], incomplete)
 
     async def restore(
-        self, snapshot_id: str, *, idempotency_key: str | None = None
+        self,
+        snapshot_id: str,
+        *,
+        idempotency_key: str | None = None,
+        wait: bool = True,
+        timeout: float = RESTORE_WAIT_TIMEOUT,
+        poll: float = OPERATION_WAIT_POLL,
     ) -> LifecycleAck:
         """Roll a computer back to a snapshot, replacing its current disk.
 
-        Done when this returns. The answer's ``operation_id`` names the
-        operation the platform recorded for it, already ``succeeded``; it is
-        ``None`` where none could be recorded, and the restore happened either
-        way.
+        The async twin of :meth:`~mandala_computer.Snapshots.restore`, with the
+        same rules: done when this returns with the default ``wait=True`` (an
+        accepted ``202`` is waited on with :meth:`AsyncOperations.wait`,
+        raising :class:`~mandala_computer.OperationFailedError` if the restore
+        failed), and a ``200`` returned at once. ``wait=False`` returns the
+        answer as soon as it lands; its
+        :attr:`~mandala_computer.LifecycleAck.accepted` says whether the
+        restore was still running then, for
+        ``await client.operations.wait(ack.operation_id)``. A ``202`` with no
+        ``operation_id`` has nothing to wait on: ``wait=True`` raises
+        :class:`~mandala_computer.OutcomeUnknownError` and ``wait=False``
+        returns it as it is. An error raised while waiting keeps its class and
+        carries the restore's ``idempotency_key``; retry under that key, not a
+        new one. A cancellation of the wait (``asyncio.CancelledError``) or a
+        ``KeyboardInterrupt`` is re-raised unchanged, with
+        ``idempotency_key``, ``operation_id`` and ``ack`` noted on it: the
+        restore itself goes on running.
         """
-        return LifecycleAck.from_response(
+        check_wait_args(timeout, poll)
+        sent = _api.restore_headers(idempotency_key)
+        key = sent[_api.IDEMPOTENCY_KEY_HEADER]
+        ack = LifecycleAck.from_response(
             await self._t.request(
-                "POST",
-                _api.snapshot_action(snapshot_id, "restore"),
-                headers=_api.idempotency_headers(idempotency_key),
+                "POST", _api.snapshot_action(snapshot_id, "restore"), headers=sent
             )
         )
+        if not (wait and ack.accepted):
+            return ack
+        op_id = _restore_operation_to_wait_on(ack, snapshot_id, key)
+        try:
+            await AsyncOperations(self._t).wait(op_id, timeout=timeout, poll=poll)
+        except MandalaError as err:
+            _keyed(err, key)
+            raise
+        except (asyncio.CancelledError, KeyboardInterrupt) as err:
+            _mark_interrupted(err, ack, key)
+            raise
+        return ack
 
     async def clone(
         self,

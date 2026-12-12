@@ -6541,14 +6541,30 @@ class AuditLogExport:
 
 @dataclass(frozen=True)
 class LifecycleAck:
-    """What a lifecycle call that finishes before it answers returns:
-    ``{"ok": true}`` and the operation it recorded."""
+    """What a lifecycle call answers with: ``{"ok": true}`` and the operation
+    it recorded.
 
-    #: The operation this call recorded, already ``succeeded``. ``None`` where
-    #: the platform could not record one or predates operations; the call is
-    #: done either way.
+    A snapshot restore (the one call that returns this) may be answered before
+    it has finished: :attr:`accepted` says which answer this is. See
+    :meth:`~mandala_computer.Snapshots.restore`.
+    """
+
+    #: The operation this call recorded. ``None`` where the platform could not
+    #: record one or predates operations. When :attr:`accepted` is ``False``
+    #: the call had already finished when the platform answered and this
+    #: operation reads ``succeeded``; when it is ``True`` the operation was
+    #: still ``pending`` or ``running`` at the answer, and
+    #: ``client.operations.wait(ack.operation_id)`` waits for its end.
     operation_id: str | None = None
     raw: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)
+    #: ``True`` when the platform answered ``202``: it accepted the call and
+    #: was still carrying it out when it answered. ``False`` (the default, and
+    #: every answer from a platform that does not answer early) means the call
+    #: was done before the answer was sent. This records how the platform
+    #: answered, not whether anything is still running now:
+    #: ``snapshots.restore()`` with its default ``wait=True`` has already
+    #: waited for the end before it returns an accepted answer.
+    accepted: bool = False
 
     @classmethod
     def from_response(cls, resp: Any) -> LifecycleAck:
@@ -6561,4 +6577,5 @@ class LifecycleAck:
         return cls(
             operation_id=operation_id_of(data),
             raw=dict(data) if isinstance(data, Mapping) else {},
+            accepted=getattr(resp, "status_code", None) == 202,
         )

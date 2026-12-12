@@ -9,6 +9,42 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+### Changed
+
+- `snapshots.restore()` (and the same on `AsyncClient`) no longer holds one
+  request open for the whole restore (OPL-6761). It sends
+  `Prefer: respond-async`; a platform that accepts the restore and answers
+  `202` before it ends is waited on through the restore's operation, so the
+  call is still done when it returns, and a restore that fails raises
+  `OperationFailedError` with the platform's `code` (`restore_failed`, `lost`,
+  ...). A `200` (a restore already finished, or a platform that does not
+  answer early) returns at once as before. New keyword arguments `wait=True`,
+  `timeout` (default 2700 seconds, since a large restore can take tens of
+  minutes) and `poll`; `timeout` and `poll` are checked before anything is
+  sent. `wait=False` returns the answer as soon as it lands. A `202` that
+  carries no usable `operation_id` has nothing to wait on: `wait=True` raises
+  `OutcomeUnknownError` (the restore may still be running; read the
+  computer), while `wait=False` returns the answer as it is. An error raised
+  while waiting (`TimeoutError`, `OperationFailedError`, a failed read) keeps
+  its class and carries the restore's `idempotency_key`, so a retry under it
+  gets the first restore's answer instead of starting a second restore. An
+  `operation_id` that cannot name an operation (such as `..`) counts as none.
+  A `KeyboardInterrupt`, or on `AsyncClient` a cancellation, during the wait
+  is re-raised unchanged with `idempotency_key`, `operation_id` and `ack`
+  added to it as attributes; the restore itself keeps running. A second
+  restore of the same computer while one runs is a `ConflictError`.
+
+### Added
+
+- `OutcomeUnknownError`, a `MandalaError` raised when the platform accepted a
+  call that this SDK was asked to wait for but named nothing to wait on. It
+  carries the answer as `ack` and the call's `idempotency_key`.
+- `LifecycleAck.accepted`: `True` when the platform answered `202`, the call
+  accepted and still running at the answer, so a caller of
+  `restore(..., wait=False)` knows to wait on `operation_id`. Defaults to
+  `False`, so existing constructions are unchanged. The `operation_id`
+  documentation no longer says the operation has always already succeeded.
+
 ## [0.32.0] - 2026-12-11
 
 ### Added

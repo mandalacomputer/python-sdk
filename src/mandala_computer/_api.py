@@ -3679,6 +3679,18 @@ def idempotency_headers(key: object = None) -> dict[str, str]:
     return {IDEMPOTENCY_KEY_HEADER: uuid.uuid4().hex if key is None else idempotency_key(key)}
 
 
+def restore_headers(key: object = None) -> dict[str, str]:
+    """A snapshot restore's headers: its ``Idempotency-Key`` and
+    ``Prefer: respond-async`` (RFC 7240, OPL-6761).
+
+    The preference asks the platform to answer ``202`` once the restore is
+    accepted rather than hold the request open until it ends. It is only a
+    preference: a platform that cannot or does not answer early answers ``200``
+    with the restore already done, which is what it always answered before.
+    """
+    return {**idempotency_headers(key), "Prefer": "respond-async"}
+
+
 def credits_params(before: object, limit: object) -> dict[str, str] | None:
     """``GET credits``: an older-entries cursor and a page size, each only when given.
 

@@ -3616,7 +3616,10 @@ account-wide, is a different key and is not found.
 ```python
 snap = c.snapshot()  # disk, works while running
 snap = c.snapshot(memory=True, name="before-upgrade")  # + live RAM, resumes without booting
-client.snapshots.restore(snap.id)
+client.snapshots.restore(snap.id)  # done when it returns; raises OperationFailedError
+ack = client.snapshots.restore(snap.id, wait=False)  # answers as soon as accepted
+if ack.accepted and ack.operation_id:  # still running: wait on it yourself
+    client.operations.wait(ack.operation_id, timeout=2700)
 twin = client.snapshots.clone(snap.id)  # a fork, for memory snapshots
 twin.wait_until_built()  # the disk is copied out of backup first
 fresh = client.snapshots.clone(snap.id, memory=False)  # the disk alone, boots fresh
@@ -3624,6 +3627,20 @@ c.set_schedule(enabled=True, hour=4, tz="America/Chicago")
 c.set_schedule(enabled=False)  # off, keeps the time
 c.clear_schedule()  # removed entirely
 ```
+
+**`restore()` is done when it returns.** A restore of a large snapshot or a
+long chain can take tens of minutes, so the SDK asks the platform to answer
+`202` as soon as it accepts one, then waits on the restore's operation
+(`timeout=2700` seconds by default) and raises `OperationFailedError` if it
+fails (`code` `restore_failed`, `lost`, ...). A platform that answers `200`
+has already finished. `wait=False` returns the answer at once, with
+`ack.accepted` saying whether the restore was still running. A `202` with no
+`operation_id` cannot be waited on: `wait=True` raises `OutcomeUnknownError`,
+since the restore may still be running; read the computer. An error raised
+while waiting carries the restore's `err.idempotency_key`; retry with
+`restore(snap.id, idempotency_key=err.idempotency_key)`, never a new key, or
+a second restore starts. A second restore of the same computer while one runs
+is a `ConflictError`; retry it later.
 
 A clone of a memory snapshot resumes the original's session, and is given an
 identity of its own before its network comes up — its own MAC and address, its
