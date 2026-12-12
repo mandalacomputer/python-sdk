@@ -677,7 +677,9 @@ methods write the same X `CLIPBOARD` selection the agent then offers onward.
 Every socket URL here carries its credential in a `token` query parameter.
 Where `c.vnc.subprotocol_auth` is `True` the computer also takes it in the
 WebSocket handshake instead, which keeps it out of the request line proxies and
-access logs repeat; the URL form still works but is deprecated there. Open the
+access logs repeat. The URL form is deprecated as of 2026-12-12 and stops
+working on 2027-01-11: from that date a socket that presents its credential
+only as `?token=` is refused with the `401` a missing credential gets. Open the
 URL with `token` removed (keep every other parameter) and offer two
 subprotocols: the socket's own (`binary` for `url` and `view_url`, `mandala.v1`
 for `terminal_url` and `events_url`) and `mandala.auth.` followed by the
@@ -693,8 +695,10 @@ def auth_entry(socket_url: str) -> str:
     return "mandala.auth." + base64.urlsafe_b64encode(token.encode()).decode().rstrip("=")
 ```
 
-`c.events()` and `mandala terminal` do this for you when the flag is set, and
-open the URL as returned when it is not.
+`c.events()` and `mandala-py terminal` do this for you when the flag is set, and
+open the URL as returned when it is not, the only form such a computer takes;
+that is refused from 2027-01-11 too, so check before then that the computers
+you use report `subprotocol_auth` `True`.
 
 `vnc` is `None` on a computer that came from `list()`. That is deliberate on the
 platform's side: a desktop credential in every list response is a credential in
@@ -4951,9 +4955,11 @@ complete error frame; thrown stream errors expose its request ID and preserve
 stream's headers into retry advice. Sync and async clients expose the same fields.
 
 For your own WebSocket client, use the returned `events_url` and its desktop
-capability: as returned, or, where `vnc.subprotocol_auth` is `True`, without its
-`token` and with that credential offered as a `mandala.auth.` subprotocol
-beside `mandala.v1` (see [Showing somebody the desktop](#showing-somebody-the-desktop)).
+capability: where `vnc.subprotocol_auth` is `True`, without its `token` and
+with that credential offered as a `mandala.auth.` subprotocol beside
+`mandala.v1` (see [Showing somebody the desktop](#showing-somebody-the-desktop)).
+Opening it as returned, with `?token=`, is deprecated and refused from
+2027-01-11.
 A REST Bearer key alone is insufficient; a REST call to
 the events path returns guidance to use `events_url`.
 

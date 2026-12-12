@@ -9,6 +9,33 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+### Deprecated
+
+- **A socket credential in the URL's `token` query parameter, on the
+  platform: deprecated as of 2026-12-12, refused from 2027-01-11.** From that
+  date the platform refuses a desktop, terminal or event-stream socket that
+  presents its credential only as `?token=`, with the `401` a missing
+  credential gets; the credential has to arrive as the `mandala.auth.`
+  subprotocol entry described under `vnc.subprotocol_auth`. Since 0.33.0,
+  `Computer.events()` (sync and async) and `mandala-py terminal` already send it
+  that way wherever `vnc.subprotocol_auth` is `True`. What still sends
+  `?token=`, and so stops working on that date:
+  - **A computer whose `vnc.subprotocol_auth` is `False`.** For it,
+    `events()` and `mandala-py terminal` open the URL as returned, because
+    offering a subprotocol the computer does not advertise fails the
+    handshake; from 2027-01-11 that is refused too. Upgrading does not change
+    this path. Check before that date that the computers you use report
+    `subprotocol_auth` `True`, and contact support about any that do not.
+  - **An `EventStream` or `AsyncEventStream` you construct yourself with a URL
+    callable that answers a plain string.** A string is opened as it is, with
+    its `?token=`, whatever the computer advertises. Use
+    `Computer.events()` / `AsyncComputer.events()` instead before that date.
+  - **Your own client opening `vnc.url`, `vnc.view_url`, `vnc.terminal_url` or
+    `vnc.events_url` as returned.** Open it without `token` and offer the
+    credential as the subprotocol entry, as the README shows under "Showing
+    somebody the desktop".
+  - **0.32.0 or older**, which always sends `?token=`: upgrade.
+
 ## [0.33.0] - 2026-12-12
 
 ### Changed
