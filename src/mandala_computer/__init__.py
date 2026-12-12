@@ -283,7 +283,7 @@ from ._socket_auth import SocketTarget
 from ._uploads import FileUpload, UploadInterruptedError
 from ._webhooks import REPLAY_WINDOW_S, verify
 
-__version__ = "0.33.0"
+__version__ = "0.34.0"
 
 
 __all__ = [
