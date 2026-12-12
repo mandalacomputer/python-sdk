@@ -898,11 +898,22 @@ RESTORE_WAIT_TIMEOUT = 2700.0
 
 def _restore_operation_to_wait_on(ack: LifecycleAck, snapshot_id: str, key: str) -> str:
     """The operation an accepted restore is waited on through, or the
-    :class:`OutcomeUnknownError` that says there is none to wait on."""
-    if ack.operation_id is not None:
-        return ack.operation_id
+    :class:`OutcomeUnknownError` that says there is none to wait on.
+
+    An id that cannot name an operation's URL (``..``, say) is no more
+    waitable than a missing one, and is answered the same way rather than
+    with the bare ``ValueError`` the wait would raise for it."""
+    op_id = ack.operation_id
+    if op_id is not None:
+        try:
+            _api.operation(op_id)
+        except ValueError:
+            op_id = None
+    if op_id is not None:
+        return op_id
+    named = "no" if ack.operation_id is None else "an unusable"
     raise OutcomeUnknownError(
-        f"the platform accepted the restore of snapshot {snapshot_id} but named no "
+        f"the platform accepted the restore of snapshot {snapshot_id} but named {named} "
         "operation to wait on, so whether it has finished is unknown; read the "
         f"computer's status, or resend with idempotency_key={key!r} for its answer",
         ack=ack,
@@ -915,6 +926,26 @@ def _keyed(err: MandalaError, key: str) -> None:
     unless it already carries one, so the caller retries under the same key."""
     if err.idempotency_key is None:
         err.idempotency_key = key
+
+
+def _mark_interrupted(err: BaseException, ack: LifecycleAck, key: str) -> None:
+    """Note a restore's key, answer and operation on an interruption of its
+    wait (``KeyboardInterrupt``, or a cancelled task), which is then re-raised
+    as it is. The restore goes on running; these say how to find it again.
+
+    Attributes are only added, never overwritten, and an exception that
+    refuses them is left alone: the interruption matters more than the note.
+    """
+    for name, value in (
+        ("idempotency_key", key),
+        ("operation_id", ack.operation_id),
+        ("ack", ack),
+    ):
+        if getattr(err, name, None) is None:
+            try:
+                setattr(err, name, value)
+            except (AttributeError, TypeError):
+                pass
 
 
 class Snapshots:
@@ -1014,6 +1045,13 @@ class Snapshots:
         platform answers it with the first restore's answer rather than
         starting a second one. A retry under a new key starts a new restore.
 
+        AN INTERRUPTED WAIT DOES NOT STOP THE RESTORE. A ``KeyboardInterrupt``
+        during the wait (or, on the async client, the task being cancelled) is
+        re-raised as it is, after this notes on it ``idempotency_key``,
+        ``operation_id`` and ``ack`` (the platform's answer), so whoever
+        catches it can find the restore again. An ``operation_id`` the
+        platform answered that cannot name an operation counts as none.
+
         Every refusal is raised from the request itself, as before. A second
         restore of the same computer while one is running is a
         :class:`~mandala_computer.ConflictError` (transient: retry later).
@@ -1033,6 +1071,9 @@ class Snapshots:
             Operations(self._t).wait(op_id, timeout=timeout, poll=poll)
         except MandalaError as err:
             _keyed(err, key)
+            raise
+        except KeyboardInterrupt as err:
+            _mark_interrupted(err, ack, key)
             raise
         return ack
 

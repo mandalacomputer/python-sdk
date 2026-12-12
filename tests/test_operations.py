@@ -3,6 +3,7 @@ the ``operation_id`` every lifecycle answer now carries — sync and async."""
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Callable
 from typing import Any
@@ -578,6 +579,67 @@ def test_restore_read_refused_while_waiting_keeps_its_class_and_carries_the_key(
     assert caught.value.idempotency_key == "k-gone"
 
 
+def raising(kind: type[BaseException]) -> Callable[[httpx.Request], httpx.Response]:
+    """A poll interrupted mid-request (respx refuses a BaseException type itself)."""
+
+    def answer(_request: httpx.Request) -> httpx.Response:
+        raise kind
+
+    return answer
+
+
+@pytest.mark.parametrize("operation_id", ["..", "."])
+@respx.mock
+def test_restore_accepted_with_an_unusable_operation_id_raises_outcome_unknown(
+    operation_id: str,
+) -> None:
+    respx.post(RESTORE_URL).mock(return_value=accepted(operation_id))
+    ops = respx.get(url__regex=rf"{re.escape(BASE)}/.*").mock(
+        return_value=httpx.Response(200, json=RESTORE_RUNNING)
+    )
+    c = client()
+    with pytest.raises(mc.OutcomeUnknownError) as caught:
+        c.snapshots.restore("snap-1", idempotency_key="k-dots")
+    assert ops.call_count == 0
+    assert caught.value.idempotency_key == "k-dots"
+    assert caught.value.ack.operation_id == operation_id
+    ack = c.snapshots.restore("snap-1", wait=False)
+    assert (ack.accepted, ack.operation_id) == (True, operation_id)
+
+
+@respx.mock
+def test_restore_interrupted_during_a_poll_is_reraised_with_the_key() -> None:
+    route = respx.post(RESTORE_URL).mock(return_value=accepted())
+    respx.get(f"{BASE}/operations/{OP_ID}").mock(side_effect=raising(KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt) as caught:
+        client().snapshots.restore("snap-1", poll=0.001)
+    err: Any = caught.value
+    assert type(err) is KeyboardInterrupt
+    assert err.idempotency_key == route.calls.last.request.headers["Idempotency-Key"]
+    assert err.operation_id == OP_ID
+    assert err.ack.accepted is True
+
+
+@respx.mock
+def test_restore_interrupted_between_polls_is_reraised_with_the_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    respx.post(RESTORE_URL).mock(return_value=accepted())
+    ops = respx.get(f"{BASE}/operations/{OP_ID}").mock(
+        return_value=httpx.Response(200, json=RESTORE_RUNNING)
+    )
+
+    def interrupted(_seconds: float) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(mc._resources.time, "sleep", interrupted)
+    with pytest.raises(KeyboardInterrupt) as caught:
+        client().snapshots.restore("snap-1", idempotency_key="k-int", poll=5)
+    err: Any = caught.value
+    assert ops.call_count == 1
+    assert (err.idempotency_key, err.operation_id) == ("k-int", OP_ID)
+
+
 @respx.mock
 def test_restore_checks_its_wait_arguments_before_sending() -> None:
     route = respx.post(RESTORE_URL).mock(return_value=finished())
@@ -670,6 +732,62 @@ async def test_async_restore_read_refused_while_waiting_carries_the_key() -> Non
         with pytest.raises(mc.NotFoundError) as caught:
             await aclient().snapshots.restore("snap-1", idempotency_key="k-gone", poll=0.001)
         assert caught.value.idempotency_key == "k-gone"
+
+
+async def test_async_restore_accepted_with_an_unusable_operation_id_raises() -> None:
+    with respx.mock:
+        respx.post(RESTORE_URL).mock(return_value=accepted(".."))
+        ops = respx.get(url__regex=rf"{re.escape(BASE)}/.*").mock(
+            return_value=httpx.Response(200, json=RESTORE_RUNNING)
+        )
+        c = aclient()
+        with pytest.raises(mc.OutcomeUnknownError) as caught:
+            await c.snapshots.restore("snap-1", idempotency_key="k-dots")
+        assert ops.call_count == 0
+        assert caught.value.idempotency_key == "k-dots"
+        ack = await c.snapshots.restore("snap-1", wait=False)
+        assert (ack.accepted, ack.operation_id) == (True, "..")
+
+
+async def test_async_restore_cancelled_during_a_poll_is_reraised_with_the_key() -> None:
+    with respx.mock:
+        route = respx.post(RESTORE_URL).mock(return_value=accepted())
+        respx.get(f"{BASE}/operations/{OP_ID}").mock(side_effect=raising(asyncio.CancelledError))
+        with pytest.raises(asyncio.CancelledError) as caught:
+            await aclient().snapshots.restore("snap-1", poll=0.001)
+        err: Any = caught.value
+        assert type(err) is asyncio.CancelledError
+        assert err.idempotency_key == route.calls.last.request.headers["Idempotency-Key"]
+        assert err.operation_id == OP_ID
+        assert err.ack.accepted is True
+
+
+async def test_async_restore_cancelled_between_polls_is_reraised_with_the_key() -> None:
+    caught: list[BaseException] = []
+    with respx.mock:
+        respx.post(RESTORE_URL).mock(return_value=accepted())
+        ops = respx.get(f"{BASE}/operations/{OP_ID}").mock(
+            return_value=httpx.Response(200, json=RESTORE_RUNNING)
+        )
+
+        async def restoring() -> None:
+            try:
+                await aclient().snapshots.restore("snap-1", idempotency_key="k-cancel", poll=30)
+            except asyncio.CancelledError as err:
+                caught.append(err)
+                raise
+
+        task = asyncio.create_task(restoring())
+        while ops.call_count == 0:
+            await asyncio.sleep(0.001)
+        await asyncio.sleep(0.01)  # into the sleep between polls
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert ops.call_count == 1
+    err: Any = caught[0]
+    assert (err.idempotency_key, err.operation_id) == ("k-cancel", OP_ID)
+    assert err.ack.operation_id == OP_ID
 
 
 async def test_async_restore_without_waiting_reports_it_accepted() -> None:

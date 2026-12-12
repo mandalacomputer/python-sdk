@@ -137,6 +137,7 @@ from ._resources import (
     _keyed,
     _LastPoll,
     _launch_start_admitted,
+    _mark_interrupted,
     _named,
     _named_secret,
     _names_egress_credentials,
@@ -785,7 +786,10 @@ class AsyncSnapshots:
         :class:`~mandala_computer.OutcomeUnknownError` and ``wait=False``
         returns it as it is. An error raised while waiting keeps its class and
         carries the restore's ``idempotency_key``; retry under that key, not a
-        new one.
+        new one. A cancellation of the wait (``asyncio.CancelledError``) or a
+        ``KeyboardInterrupt`` is re-raised unchanged, with
+        ``idempotency_key``, ``operation_id`` and ``ack`` noted on it: the
+        restore itself goes on running.
         """
         check_wait_args(timeout, poll)
         sent = _api.restore_headers(idempotency_key)
@@ -802,6 +806,9 @@ class AsyncSnapshots:
             await AsyncOperations(self._t).wait(op_id, timeout=timeout, poll=poll)
         except MandalaError as err:
             _keyed(err, key)
+            raise
+        except (asyncio.CancelledError, KeyboardInterrupt) as err:
+            _mark_interrupted(err, ack, key)
             raise
         return ack
 

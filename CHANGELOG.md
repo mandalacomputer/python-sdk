@@ -27,8 +27,12 @@ This is the summary you read to decide whether to upgrade.
   computer), while `wait=False` returns the answer as it is. An error raised
   while waiting (`TimeoutError`, `OperationFailedError`, a failed read) keeps
   its class and carries the restore's `idempotency_key`, so a retry under it
-  gets the first restore's answer instead of starting a second restore. A
-  second restore of the same computer while one runs is a `ConflictError`.
+  gets the first restore's answer instead of starting a second restore. An
+  `operation_id` that cannot name an operation (such as `..`) counts as none.
+  A `KeyboardInterrupt`, or on `AsyncClient` a cancellation, during the wait
+  is re-raised unchanged with `idempotency_key`, `operation_id` and `ack`
+  added to it as attributes; the restore itself keeps running. A second
+  restore of the same computer while one runs is a `ConflictError`.
 
 ### Added
 
