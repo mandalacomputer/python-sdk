@@ -1240,7 +1240,13 @@ def _terminal_refusal(status: int, body: bytes, headers: Any) -> APIError:
         parsed: object = json.loads(body) if body else None
     except ValueError:
         parsed = None
-    data = parsed if isinstance(parsed, dict) else {}
+    # Every string redacted: a server or proxy that quotes the request back
+    # would quote the credential with it, from the URL or the subprotocol entry.
+    data = (
+        {k: redact(v) if isinstance(v, str) else v for k, v in parsed.items()}
+        if isinstance(parsed, dict)
+        else {}
+    )
     text = data.get("error")
     message = text if isinstance(text, str) and text.strip() else "terminal refused"
     if "request_id" not in data:

@@ -38,7 +38,14 @@ from typing import Any
 
 from ._exceptions import ConnectionError, MandalaError
 from ._models import Window, _opt_num, _opt_whole, _text, _texts, _Wire, _wire
-from ._socket_auth import TEXT_PROTOCOL, SocketTarget, redacting_logger, same_origin, socket_offer
+from ._socket_auth import (
+    TEXT_PROTOCOL,
+    SocketTarget,
+    redact,
+    redacting_logger,
+    same_origin,
+    socket_offer,
+)
 
 __all__ = [
     "CHANNEL_EVENT_TYPES",
@@ -1353,7 +1360,9 @@ def _refusal(
             said = None
         if not isinstance(said, Mapping):
             said = None
-    detail = _text(said.get("error")) if said else ""
+    # Redacted: a server or proxy that quotes the request back would quote
+    # the credential with it, from the URL or the subprotocol entry.
+    detail = redact(_text(said.get("error"))) if said else ""
     if status == 409:
         if said is not None and _wire(said, "resume_required") is _Wire.TRUE:
             return _settle(

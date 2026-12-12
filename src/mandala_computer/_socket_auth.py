@@ -106,13 +106,21 @@ def socket_offer(url: str, own: str, *, subprotocol_auth: bool) -> tuple[str, li
 
 
 _ENTRY = re.compile(re.escape(AUTH_PREFIX) + r"[A-Za-z0-9_\-]*")
-_QUERY_TOKEN = re.compile(r"([?&])token=[^&#\s]*")
+_QUERY_PARAM = re.compile(r"([?&])([^=&#\s]*)=([^&#\s]*)")
+
+
+def _blank_token(match: re.Match[str]) -> str:
+    # The name is decoded as :func:`split_credential` decodes it, so a
+    # percent-encoded ``token`` is recognised here as it is there.
+    if unquote_plus(match.group(2)) == "token":
+        return f"{match.group(1)}{match.group(2)}=<redacted>"
+    return match.group(0)
 
 
 def redact(text: str) -> str:
     """``text`` with every subprotocol entry and ``token`` query value blanked."""
     text = _ENTRY.sub(AUTH_PREFIX + "<redacted>", text)
-    return _QUERY_TOKEN.sub(r"\1token=<redacted>", text)
+    return _QUERY_PARAM.sub(_blank_token, text)
 
 
 class _RedactingLogger(logging.LoggerAdapter):  # type: ignore[type-arg]

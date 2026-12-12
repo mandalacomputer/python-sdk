@@ -601,3 +601,120 @@ def test_a_terminal_failure_carries_no_chained_exception(
     rendered = "".join(traceback.format_exception(caught.value))
     assert ENTRY not in rendered
     assert TOKEN not in rendered
+
+
+# --- refusals that quote the request back -----------------------------------
+
+
+def reflected(status: int) -> Any:
+    import json
+
+    from websockets.datastructures import Headers
+    from websockets.exceptions import InvalidStatus
+    from websockets.http11 import Response
+
+    body = json.dumps(
+        {
+            "error": f"refused {ENTRY} for /events?token={TOKEN}",
+            "detail": f"offered mandala.v1, {ENTRY}",
+        }
+    ).encode()
+    return InvalidStatus(Response(status, "refused", Headers(), body))
+
+
+@pytest.mark.parametrize("status", [400, 401, 409, 502])
+def test_an_event_refusal_that_quotes_the_credential_does_not_repeat_it(status: int) -> None:
+    for watching in (False, True):
+        err = _events._connect_failed("vm-1", reflected(status), watching=watching)
+        assert ENTRY not in str(err) and TOKEN not in str(err)
+        assert "mandala.auth.<redacted>" in str(err)
+
+
+@respx.mock
+@pytest.mark.parametrize("cls", [Sock, ASock])
+def test_both_streams_redact_a_quoted_credential(
+    cls: type[Sock], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    respx.get(f"{BASE}/computers/vm-1").mock(httpx.Response(200, json=with_flag()))
+
+    def connect(url: str, **kw: Any) -> Sock:
+        raise reflected(401)
+
+    async def aconnect(url: str, **kw: Any) -> Sock:
+        raise reflected(401)
+
+    monkeypatch.setattr(_events, "_connect", connect)
+    monkeypatch.setattr(_events, "_aconnect", aconnect)
+    if cls is Sock:
+        c = mc.Client("gck_test", base_url=BASE).computers.get("vm-1")
+        with pytest.raises(mc.MandalaError) as caught, c.events(reconnect=False) as stream:
+            list(stream)
+    else:
+
+        async def run() -> None:
+            async with mc.AsyncClient("gck_test", base_url=BASE) as client:
+                ac = await client.computers.get("vm-1")
+                async with ac.events(reconnect=False) as astream:
+                    async for _ in astream:
+                        pass
+
+        with pytest.raises(mc.MandalaError) as caught:
+            asyncio.run(run())
+    rendered = "".join(traceback.format_exception(caught.value))
+    assert ENTRY not in rendered and TOKEN not in rendered
+
+
+@pytest.mark.usefixtures("cli_env")
+def test_a_terminal_refusal_that_quotes_the_credential_does_not_repeat_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import websockets.sync.client as ws
+
+    def connect(url: str, **kw: Any) -> object:
+        raise reflected(401)
+
+    monkeypatch.setattr(ws, "connect", connect)
+    with pytest.raises(mc.APIError) as caught:
+        _cli._connect("wss://term.test/", ["mandala.v1", ENTRY])
+    rendered = "".join(traceback.format_exception(caught.value)) + repr(caught.value.body)
+    assert ENTRY not in rendered and TOKEN not in rendered
+    assert "mandala.auth.<redacted>" in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        (f"/e?%74oken={TOKEN}&a=1", "/e?%74oken=<redacted>&a=1"),
+        (f"/e?a=1&to%6Ben={TOKEN}", "/e?a=1&to%6Ben=<redacted>"),
+        (f"/e?token={TOKEN}#f", "/e?token=<redacted>#f"),
+        ("/e?tokens=keep&mytoken=keep", "/e?tokens=keep&mytoken=keep"),
+        (f"x {ENTRY}, y", "x mandala.auth.<redacted>, y"),
+    ],
+)
+def test_redaction_reads_parameter_names_as_a_url_reader_does(text: str, want: str) -> None:
+    from mandala_computer._socket_auth import redact
+
+    assert redact(text) == want
+
+
+@pytest.mark.parametrize("dial", ["events", "aevents", "terminal"])
+def test_debug_logging_hides_a_percent_encoded_token_name(
+    dial: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="websockets.client")
+    with Server() as server:
+        url = f"ws://127.0.0.1:{server.port}/events?%74oken={TOKEN}"
+        if dial == "events":
+            _events._connect(url, open_timeout=5, max_queue=1).close()
+        elif dial == "aevents":
+
+            async def run() -> None:
+                sock = await _events._aconnect(url, open_timeout=5, max_queue=1)
+                await sock.close()
+
+            asyncio.run(run())
+        else:
+            _cli._connect(url).close()
+    lines = "\n".join(r.getMessage() for r in caplog.records if r.name == "websockets.client")
+    assert "%74oken=<redacted>" in lines
+    assert TOKEN not in lines

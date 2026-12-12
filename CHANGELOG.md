@@ -53,6 +53,10 @@ This is the summary you read to decide whether to upgrade.
   handshake lines (the request line and every request header) no longer carry
   the socket credential, in either form. Records still go to the
   `websockets.client` logger. (OPL-7236)
+- A refused event stream or terminal upgrade whose body quotes the request
+  back no longer repeats the credential: `token` values and `mandala.auth.`
+  entries in the refusal text are blanked before they reach an error message.
+  (OPL-7236)
 
 ### Added
 
