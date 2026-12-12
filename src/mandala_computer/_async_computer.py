@@ -180,6 +180,7 @@ from ._results import (
     decode_result_listing,
     decode_result_output,
 )
+from ._socket_auth import SocketTarget
 from ._uploads import (
     FileUpload,
     UploadInterruptedError,
@@ -3953,7 +3954,7 @@ class AsyncComputer(ComputerFields):
             self._key_expiry = _api.key_expires(data)
         return self._key_expiry
 
-    async def _events_url(self, timeout_cap: float | None = None) -> str:
+    async def _events_url(self, timeout_cap: float | None = None) -> SocketTarget:
         """A fresh ``events_url``, on every connection and every reconnect.
 
         Re-read rather than cached, because the credential in it is rotated by
@@ -3980,7 +3981,10 @@ class AsyncComputer(ComputerFields):
             raise
         vnc = self.vnc
         if vnc is not None and vnc.events_url:
-            return vnc.events_url
+            # The flag rides with the URL it was read beside, so a reconnect
+            # after the computer moved to a host that does not offer the
+            # subprotocol form falls back to the URL form on its own.
+            return SocketTarget(vnc.events_url, vnc.subprotocol_auth)
         if vnc is None:
             # An API key that expires is never given a connect surface, whatever
             # state the computer is in, so that answer is final.

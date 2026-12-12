@@ -1,0 +1,451 @@
+"""Socket credentials in ``Sec-WebSocket-Protocol`` (OPL-7236).
+
+A computer whose ``vnc`` object says ``subprotocol_auth: true`` takes its
+socket credential as a ``mandala.auth.<base64url>`` subprotocol entry, offered
+beside the socket's own protocol, on a URL with ``token`` removed. Anything
+else — the flag absent, false, or not a literal true — keeps the URL form
+exactly as it was, with no subprotocols offered at all.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import time
+from typing import Any
+
+import httpx
+import pytest
+import respx
+from websockets.exceptions import NegotiationError
+
+import mandala_computer as mc
+from mandala_computer import _cli, _events
+from mandala_computer._socket_auth import (
+    SocketTarget,
+    auth_entry,
+    socket_offer,
+    split_credential,
+)
+
+BASE = "https://api.test/api/v1"
+TOKEN = "control-Tok_9"
+ENTRY = "mandala.auth." + base64.urlsafe_b64encode(TOKEN.encode()).decode().rstrip("=")
+
+VNC = {
+    "url": f"wss://vnc.test/?token={TOKEN}",
+    "view_url": "wss://vnc.test/?token=view-abc",
+    "token": TOKEN,
+    "view_token": "view-abc",
+    "embed_url": "https://embed.test",
+    "terminal_url": f"wss://term.test/terminal?token={TOKEN}",
+    "events_url": f"wss://events.test/events?token={TOKEN}",
+}
+
+COMPUTER = {
+    "id": "vm-1",
+    "name": "dev",
+    "status": "running",
+    "os": "linux",
+    "template": "base",
+    "cpu": 2,
+    "ram_mb": 2048,
+    "disk_gb": 20,
+    "created_at": "2026-07-31T00:00:00Z",
+    "vnc": VNC,
+}
+
+
+def with_flag(flag: Any = True) -> dict[str, Any]:
+    return {**COMPUTER, "vnc": {**VNC, "subprotocol_auth": flag}}
+
+
+def unpadded_b64url_decode(text: str) -> str:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)).decode()
+
+
+# --- the encoding -----------------------------------------------------------
+
+
+def test_the_entry_is_unpadded_base64url() -> None:
+    assert auth_entry("a") == "mandala.auth.YQ"
+    assert auth_entry("ab") == "mandala.auth.YWI"
+    assert auth_entry("abc") == "mandala.auth.YWJj"
+    # The two characters standard base64 would spell `+` and `/`.
+    assert auth_entry("\xfb\xff") == "mandala.auth." + base64.urlsafe_b64encode(
+        "\xfb\xff".encode()
+    ).decode().rstrip("=")
+    assert "=" not in auth_entry("\xfb\xff")
+    assert "+" not in auth_entry("\xfb\xff") and "/" not in auth_entry("\xfb\xff")
+
+
+@pytest.mark.parametrize("token", ["view-0a1b2c3d4e5f", "view-x", "view-xy", "a.b~c_d-e"])
+def test_a_token_round_trips(token: str) -> None:
+    entry = auth_entry(token)
+    assert entry.startswith("mandala.auth.")
+    assert unpadded_b64url_decode(entry.removeprefix("mandala.auth.")) == token
+
+
+# --- taking the URL apart ---------------------------------------------------
+
+
+def test_only_the_token_leaves_the_url() -> None:
+    url, credential = split_credential(
+        "wss://h.test/p?session=two&token=abc&cols=80&since=c%2F1&watch=%2Ftmp#frag"
+    )
+    assert url == "wss://h.test/p?session=two&cols=80&since=c%2F1&watch=%2Ftmp#frag"
+    assert credential == "abc"
+
+
+def test_the_credential_is_decoded_as_a_query_value() -> None:
+    url, credential = split_credential("wss://h.test/?token=a%2Bb%3D")
+    assert url == "wss://h.test/"
+    assert credential == "a+b="
+
+
+def test_every_token_is_removed_and_the_first_one_is_used() -> None:
+    url, credential = split_credential("wss://h.test/?token=one&x=1&token=two")
+    assert url == "wss://h.test/?x=1"
+    assert credential == "one"
+
+
+def test_a_url_without_a_token_is_left_alone() -> None:
+    assert split_credential("wss://h.test/?x=1") == ("wss://h.test/?x=1", None)
+    assert split_credential("wss://h.test/") == ("wss://h.test/", None)
+    assert socket_offer("wss://h.test/?x=1", "mandala.v1", subprotocol_auth=True) == (
+        "wss://h.test/?x=1",
+        None,
+    )
+
+
+def test_without_the_flag_nothing_changes() -> None:
+    url = "wss://h.test/?token=abc&session=two"
+    assert socket_offer(url, "mandala.v1", subprotocol_auth=False) == (url, None)
+
+
+def test_with_the_flag_the_offer_is_exactly_two_protocols() -> None:
+    assert socket_offer("wss://h.test/?token=a&cols=1", "binary", subprotocol_auth=True) == (
+        "wss://h.test/?cols=1",
+        ["binary", "mandala.auth.YQ"],
+    )
+
+
+def test_a_target_does_not_print_its_url() -> None:
+    target = SocketTarget(f"wss://h.test/?token={TOKEN}", True)
+    assert TOKEN not in repr(target)
+    assert TOKEN not in str(target)
+
+
+# --- the model --------------------------------------------------------------
+
+
+def test_the_connect_surface_reads_the_flag() -> None:
+    vnc = mc.VncConnect.from_api({**VNC, "subprotocol_auth": True})
+    assert vnc is not None and vnc.subprotocol_auth is True
+    assert "subprotocol_auth=True" in repr(vnc)
+    assert TOKEN not in repr(vnc)
+
+
+@pytest.mark.parametrize("wire", [None, False, "true", 1, "absent"])
+def test_anything_but_a_literal_true_is_the_url_form(wire: Any) -> None:
+    d = dict(VNC) if wire == "absent" else {**VNC, "subprotocol_auth": wire}
+    vnc = mc.VncConnect.from_api(d)
+    assert vnc is not None and vnc.subprotocol_auth is False
+
+
+def test_the_flag_does_not_move_the_positional_slots() -> None:
+    vnc = mc.VncConnect("u", "v", "t", "vt", "e", "term", {"raw": True})
+    assert vnc.raw == {"raw": True}
+    assert vnc.subprotocol_auth is False
+
+
+# --- the event stream -------------------------------------------------------
+
+
+def hello_frame() -> str:
+    import json
+
+    return json.dumps(
+        {
+            "type": "hello",
+            "computer": "vm-1",
+            "cursor": "c0",
+            "ready": False,
+            "events": ["computer.idle"],
+        }
+    )
+
+
+def event_frame(cursor: str) -> str:
+    import json
+
+    return json.dumps(
+        {"type": "computer.idle", "seq": 1, "cursor": cursor, "ts": "2026-07-31T00:00:00Z"}
+    )
+
+
+class Sock:
+    def __init__(self, script: list[Any]) -> None:
+        self.script = list(script)
+        self.closed = False
+
+    def recv(self, timeout: float | None = None) -> Any:
+        from websockets.exceptions import ConnectionClosedOK
+
+        if self.closed or not self.script:
+            raise ConnectionClosedOK(None, None)
+        return self.script.pop(0)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class ASock(Sock):
+    async def recv(self) -> Any:  # type: ignore[override]
+        from websockets.exceptions import ConnectionClosedOK
+
+        if self.closed or not self.script:
+            raise ConnectionClosedOK(None, None)
+        return self.script.pop(0)
+
+    async def close(self) -> None:  # type: ignore[override]
+        self.closed = True
+
+
+class Dialer:
+    def __init__(self, *scripts: list[Any], cls: type[Sock] = Sock) -> None:
+        self.scripts = list(scripts)
+        self.cls = cls
+        self.urls: list[str] = []
+        self.protocols: list[Any] = []
+
+    def install(self, monkeypatch: pytest.MonkeyPatch) -> Dialer:
+        def connect(url: str, **kw: Any) -> Sock:
+            self.urls.append(url)
+            self.protocols.append(kw.get("subprotocols"))
+            return self.cls(self.scripts.pop(0))
+
+        async def aconnect(url: str, **kw: Any) -> Sock:
+            return connect(url, **kw)
+
+        monkeypatch.setattr(_events, "_connect", connect)
+        monkeypatch.setattr(_events, "_aconnect", aconnect)
+        return self
+
+
+@respx.mock
+def test_the_stream_moves_the_credential_when_the_computer_offers_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    respx.get(f"{BASE}/computers/vm-1").mock(httpx.Response(200, json=with_flag()))
+    dialer = Dialer(
+        [hello_frame(), event_frame("c1")],
+        [hello_frame(), event_frame("c2")],
+    ).install(monkeypatch)
+    c = mc.Client("gck_test", base_url=BASE).computers.get("vm-1")
+    got = 0
+    with c.events(backoff=0.001, since="c 0", watch="/tmp/out") as stream:
+        for _ in stream:
+            got += 1
+            if got == 2:
+                break
+    assert dialer.urls == [
+        "wss://events.test/events?since=c%200&watch=%2Ftmp%2Fout",
+        "wss://events.test/events?since=c1&watch=%2Ftmp%2Fout",
+    ]
+    assert dialer.protocols == [["mandala.v1", ENTRY], ["mandala.v1", ENTRY]]
+
+
+@respx.mock
+@pytest.mark.parametrize("flag", ["absent", False, "true"])
+def test_the_stream_keeps_the_url_form_without_the_flag(
+    flag: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    body = COMPUTER if flag == "absent" else with_flag(flag)
+    respx.get(f"{BASE}/computers/vm-1").mock(httpx.Response(200, json=body))
+    dialer = Dialer([hello_frame(), event_frame("c1")]).install(monkeypatch)
+    c = mc.Client("gck_test", base_url=BASE).computers.get("vm-1")
+    with c.events(reconnect=False, since="c0") as stream:
+        for _ in stream:
+            break
+    assert dialer.urls == [f"wss://events.test/events?token={TOKEN}&since=c0"]
+    assert dialer.protocols == [None]
+
+
+@respx.mock
+def test_each_reconnect_follows_the_flag_it_was_read_with(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The flag is read from the same response as the URL, so a computer that
+    lands somewhere not offering the form falls back on the next connect."""
+    answers = [with_flag(), with_flag(), COMPUTER]
+    respx.get(f"{BASE}/computers/vm-1").mock(
+        side_effect=lambda request: httpx.Response(200, json=answers.pop(0))
+    )
+    dialer = Dialer(
+        [hello_frame(), event_frame("c1")],
+        [hello_frame(), event_frame("c2")],
+    ).install(monkeypatch)
+    c = mc.Client("gck_test", base_url=BASE).computers.get("vm-1")
+    got = 0
+    with c.events(backoff=0.001) as stream:
+        for _ in stream:
+            got += 1
+            if got == 2:
+                break
+    assert dialer.urls == [
+        "wss://events.test/events",
+        f"wss://events.test/events?token={TOKEN}&since=c1",
+    ]
+    assert dialer.protocols == [["mandala.v1", ENTRY], None]
+
+
+def test_a_url_callable_that_answers_a_string_keeps_the_url_form(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dialer = Dialer([hello_frame(), event_frame("c1")]).install(monkeypatch)
+    stream = mc.EventStream(
+        lambda budget: f"wss://events.test/?token={TOKEN}", "vm-1", reconnect=False
+    )
+    with stream:
+        for _ in stream:
+            break
+    assert dialer.urls == [f"wss://events.test/?token={TOKEN}"]
+    assert dialer.protocols == [None]
+
+
+@respx.mock
+def test_the_async_stream_moves_the_credential_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    respx.get(f"{BASE}/computers/vm-1").mock(httpx.Response(200, json=with_flag()))
+    dialer = Dialer([hello_frame(), event_frame("c1")], cls=ASock).install(monkeypatch)
+
+    async def run() -> None:
+        async with mc.AsyncClient("gck_test", base_url=BASE) as client:
+            c = await client.computers.get("vm-1")
+            async with c.events(reconnect=False, watch="/tmp") as stream:
+                async for _ in stream:
+                    break
+
+    asyncio.run(run())
+    assert dialer.urls == ["wss://events.test/events?watch=%2Ftmp"]
+    assert dialer.protocols == [["mandala.v1", ENTRY]]
+
+
+def test_the_default_dialers_hand_the_protocols_to_websockets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import websockets.asyncio.client as aws
+    import websockets.sync.client as ws
+
+    seen: list[Any] = []
+
+    def connect(url: str, **kw: Any) -> object:
+        seen.append(kw.get("subprotocols"))
+        return object()
+
+    async def aconnect(url: str, **kw: Any) -> object:
+        return connect(url, **kw)
+
+    monkeypatch.setattr(ws, "connect", connect)
+    monkeypatch.setattr(aws, "connect", aconnect)
+    _events._connect("wss://x.test/", open_timeout=1, max_queue=1, subprotocols=["a", "b"])
+    _events._connect("wss://x.test/", open_timeout=1, max_queue=1)
+    asyncio.run(_events._aconnect("wss://x.test/", open_timeout=1, max_queue=1, subprotocols=["c"]))
+    assert seen == [["a", "b"], None, ["c"]]
+
+
+def test_a_failed_negotiation_does_not_print_the_entry() -> None:
+    err = _events._connect_failed("vm-1", NegotiationError(f"unsupported subprotocol: {ENTRY}"))
+    assert ENTRY not in str(err)
+    assert TOKEN not in str(err)
+
+
+# --- the terminal -----------------------------------------------------------
+
+
+@pytest.fixture
+def cli_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MANDALA_API_KEY", "com_test")
+    monkeypatch.setenv("MANDALA_BASE_URL", BASE)
+    monkeypatch.setattr(_cli, "_terminal_fd", lambda: 3)
+    monkeypatch.setattr(_cli, "_terminal_size", lambda fd: (120, 40))
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+
+
+def terminal_computer(body: dict[str, Any]) -> None:
+    row = {**body, "id": "vm-9", "name": "dev"}
+    respx.get(f"{BASE}/computers").mock(return_value=httpx.Response(200, json=[row]))
+    respx.get(f"{BASE}/computers/vm-9").mock(return_value=httpx.Response(200, json=row))
+
+
+@respx.mock
+@pytest.mark.usefixtures("cli_env")
+def test_the_terminal_moves_the_credential_when_the_computer_offers_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    terminal_computer(with_flag())
+    seen: list[tuple[str, Any]] = []
+    monkeypatch.setattr(
+        _cli, "_interact", lambda url, protocols=None: seen.append((url, protocols)) or 0
+    )
+    assert _cli.main(["terminal", "dev", "--session", "two"]) == 0
+    assert seen == [
+        (
+            "wss://term.test/terminal?session=two&cols=120&rows=40",
+            ["mandala.v1", ENTRY],
+        )
+    ]
+
+
+@respx.mock
+@pytest.mark.usefixtures("cli_env")
+def test_the_terminal_keeps_the_url_form_without_the_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    terminal_computer(COMPUTER)
+    seen: list[tuple[str, Any]] = []
+    monkeypatch.setattr(
+        _cli, "_interact", lambda url, protocols=None: seen.append((url, protocols)) or 0
+    )
+    assert _cli.main(["terminal", "dev"]) == 0
+    assert seen == [(f"wss://term.test/terminal?token={TOKEN}&cols=120&rows=40", None)]
+
+
+@pytest.mark.usefixtures("cli_env")
+def test_the_terminal_connect_offers_exactly_what_it_was_given(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import websockets.sync.client as ws
+
+    seen: list[Any] = []
+    sock = object()
+
+    def connect(url: str, **kw: Any) -> object:
+        seen.append((url, kw.get("subprotocols")))
+        return sock
+
+    monkeypatch.setattr(ws, "connect", connect)
+    assert _cli._connect("wss://term.test/", ["mandala.v1", ENTRY]) is sock
+    assert _cli._connect(f"wss://term.test/?token={TOKEN}") is sock
+    assert seen == [
+        ("wss://term.test/", ["mandala.v1", ENTRY]),
+        (f"wss://term.test/?token={TOKEN}", None),
+    ]
+
+
+@pytest.mark.usefixtures("cli_env")
+def test_the_terminal_never_prints_the_entry(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import websockets.sync.client as ws
+
+    def connect(url: str, **kw: Any) -> object:
+        raise NegotiationError(f"unsupported subprotocol: {ENTRY}")
+
+    monkeypatch.setattr(ws, "connect", connect)
+    with pytest.raises(SystemExit) as caught:
+        _cli._connect("wss://term.test/", ["mandala.v1", ENTRY])
+    out = capsys.readouterr()
+    for text in (str(caught.value.code), out.out, out.err):
+        assert ENTRY not in text
+        assert TOKEN not in text

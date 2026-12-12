@@ -33,6 +33,17 @@ This is the summary you read to decide whether to upgrade.
   is re-raised unchanged with `idempotency_key`, `operation_id` and `ack`
   added to it as attributes; the restore itself keeps running. A second
   restore of the same computer while one runs is a `ConflictError`.
+- `Computer.events()` (sync and async) and `mandala terminal` now carry the
+  socket credential as a subprotocol entry when the computer's `vnc` object
+  says `subprotocol_auth: true`: the URL is opened without its `token`
+  parameter (the resume cursor, nominated trees, session and size stay in it),
+  offering `mandala.v1` and `mandala.auth.<credential as unpadded base64url>`.
+  A credential there stays out of the request line that proxies and access
+  logs repeat. Without the flag nothing changes: the URL is opened as returned
+  and no subprotocols are offered. The flag is read on every (re)connect from
+  the same response as the URL. A stream built over your own URL callable
+  that answers a plain string keeps the URL form. Neither path prints the
+  entry. (OPL-7236)
 
 ### Added
 
@@ -44,6 +55,10 @@ This is the summary you read to decide whether to upgrade.
   `restore(..., wait=False)` knows to wait on `operation_id`. Defaults to
   `False`, so existing constructions are unchanged. The `operation_id`
   documentation no longer says the operation has always already succeeded.
+- `VncConnect.subprotocol_auth`: whether this computer's sockets (`url`,
+  `view_url`, `terminal_url`, `events_url`) also accept their credential in a
+  `Sec-WebSocket-Protocol` entry instead of the URL. `False` when the platform
+  does not send it, and for anything but a literal `true`.
 
 ## [0.32.0] - 2026-12-11
 

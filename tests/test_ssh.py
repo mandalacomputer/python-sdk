@@ -802,7 +802,9 @@ def test_ssh_refuses_and_never_falls_back_to_the_terminal(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     mock_connect(access, keys)
-    monkeypatch.setattr(_cli, "_interact", lambda url: pytest.fail("must not open a terminal"))
+    monkeypatch.setattr(
+        _cli, "_interact", lambda url, protocols=None: pytest.fail("must not open a terminal")
+    )
     with pytest.raises(SystemExit) as caught:
         _cli.main(["ssh", "dev"])
     assert caught.value.code == message
