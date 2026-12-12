@@ -2563,6 +2563,59 @@ def input_params(context: bool) -> dict[str, str] | None:
     return {"context": "1"} if flag(context, "context") else None
 
 
+#: The longest wait, in milliseconds, a batch screenshot may ask for.
+INPUT_BATCH_SETTLE_MAX_MS = 5000
+
+
+def input_batch_params(context: bool, screenshot: object) -> dict[str, Any] | None:
+    """The query of an input batch: ``context`` and the screen after it.
+
+    ``screenshot`` is ``True``, ``False`` or a mapping of ``settle_ms`` (0 to
+    5000) and the shape :func:`screenshot_shape` takes — ``width``, ``scale``,
+    ``format``, ``quality``; not ``region``, since the picture is the whole
+    screen. All of it is checked here, before anything is sent: a shape the
+    platform would refuse after the batch ran could only be answered with a
+    batch and no picture.
+    """
+    params: dict[str, Any] = dict(input_params(context) or {})
+    if screenshot is False or screenshot is None:
+        return params or None
+    if screenshot is True:
+        params["screenshot"] = "1"
+        return params
+    if not isinstance(screenshot, Mapping):
+        raise ValueError(  # noqa: TRY004 — one exception type for one class of mistake
+            "screenshot must be True, False or a mapping of screenshot options"
+        )
+    extra = sorted(set(screenshot) - {"settle_ms", "width", "scale", "format", "quality"})
+    if extra:
+        raise ValueError(
+            f"screenshot does not take {', '.join(map(str, extra))}: a batch screenshot is the "
+            "whole screen, shaped by width, scale, format and quality"
+        )
+    params["screenshot"] = "1"
+    settle = screenshot.get("settle_ms")
+    if settle is not None:
+        if (
+            isinstance(settle, bool)
+            or not isinstance(settle, int)
+            or not 0 <= settle <= INPUT_BATCH_SETTLE_MAX_MS
+        ):
+            raise ValueError(
+                f"settle_ms must be a whole number of milliseconds from 0 to "
+                f"{INPUT_BATCH_SETTLE_MAX_MS}, not {settle!r}"
+            )
+        params["settle_ms"] = settle
+    shape = screenshot_params(
+        screenshot.get("width"),
+        scale=screenshot.get("scale"),
+        format=screenshot.get("format"),
+        quality=screenshot.get("quality"),
+    )
+    params.update(shape or {})
+    return params
+
+
 #: The most actions one OpenAI input batch carries.
 INPUT_BATCH_MAX = 32
 #: The fields each OpenAI action reads beside ``type``: the platform's own table.

@@ -11,7 +11,7 @@ import binascii
 import builtins
 import math
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum, auto
@@ -80,6 +80,7 @@ __all__ = [
     "HostPaused",
     "InputBatchActionResult",
     "InputBatchResult",
+    "InputBatchScreenshot",
     "InputContext",
     "InputWaitFor",
     "LifecycleAck",
@@ -2856,6 +2857,26 @@ class InputBatchActionResult:
     waited_ms: int | None = field(default=None, kw_only=True)
 
 
+class InputBatchScreenshot(TypedDict, total=False):
+    """The picture :meth:`~mandala_computer.Computer.input_batch` answers with
+    when ``screenshot`` is given as a mapping (OPL-7059). Every key is optional;
+    ``screenshot=True`` takes them all at their defaults."""
+
+    #: Milliseconds to wait after the last action before the capture, 0 to
+    #: 5000; 700 when left out. To wait for something specific, put a
+    #: ``wait_for`` check in the batch instead.
+    settle_ms: int
+    #: Shrink to this width in pixels, as :meth:`~mandala_computer.Computer.screenshot`'s
+    #: ``width``. Not with ``scale``.
+    width: int
+    #: Shrink by this factor, greater than 0 and at most 1.
+    scale: float
+    #: ``"png"`` or ``"jpeg"``.
+    format: str
+    #: JPEG quality, 1 to 100. JPEG only.
+    quality: int
+
+
 @dataclass(frozen=True)
 class InputBatchResult:
     """What :meth:`~mandala_computer.Computer.input_batch` answers.
@@ -2879,6 +2900,14 @@ class InputBatchResult:
     #: The desktop after the batch, for a call made with ``context=True``.
     context: InputContext | None = None
     raw: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)
+    #: The screen after the batch, for a call made with ``screenshot``
+    #: (OPL-7059): a fresh capture taken ``settle_ms`` after the last action,
+    #: on a batch that completed and on one that stopped part-way.
+    #: :attr:`ScreenshotInfo.suspended` is always ``False``.
+    screenshot: ScreenshotInfo | None = field(default=None, kw_only=True, repr=False)
+    #: Why that picture could not be taken, in its place. The batch itself is
+    #: unaffected: its other fields still say what ran.
+    screenshot_error: str | None = field(default=None, kw_only=True)
 
     @classmethod
     def from_api(cls, d: object, where: str) -> InputBatchResult:
@@ -2932,6 +2961,10 @@ class InputBatchResult:
             refuse("error", "a string when present")
         if not ok and at is None:
             refuse("failed_index", "present on a batch that stopped")
+        shot_error = d.get("screenshot_error")
+        if shot_error is not None and not isinstance(shot_error, str):
+            refuse("screenshot_error", "a string when present")
+        shot = d.get("screenshot")
         return cls(
             ok=ok,
             completed=int.__index__(completed),
@@ -2939,7 +2972,37 @@ class InputBatchResult:
             failed_index=at,
             error=error or None,
             raw=dict(d),
+            screenshot=None if shot is None else _batch_screenshot(shot, refuse),
+            screenshot_error=shot_error,
         )
+
+
+def _batch_screenshot(v: object, refuse: Callable[[str, str], NoReturn]) -> ScreenshotInfo:
+    """The picture in a batch answer: media type, base64 bytes, and its capture."""
+    if not isinstance(v, Mapping):
+        refuse("screenshot", "an object when present")
+    media = v.get("media_type")
+    if not isinstance(media, str) or not media.lower().startswith("image/"):
+        refuse("screenshot.media_type", "an image media type")
+    raw = v.get("data")
+    if not isinstance(raw, str):
+        refuse("screenshot.data", "base64 text")
+    try:
+        data = base64.b64decode(raw, validate=True)
+    except (ValueError, binascii.Error):
+        refuse("screenshot.data", "base64 text")
+    capture = v.get("capture")
+    size = v.get("capture_size")
+    match = re.fullmatch(r"([1-9]\d{0,8})x([1-9]\d{0,8})", size) if isinstance(size, str) else None
+    # Both or neither, as screenshot_info reads the same two headers.
+    named = isinstance(capture, str) and re.fullmatch(r"[0-9a-f]{16}", capture) and match
+    return ScreenshotInfo(
+        data=data,
+        content_type=media,
+        suspended=False,
+        capture=capture if named else None,
+        capture_size=(int(match.group(1)), int(match.group(2))) if named and match else None,
+    )
 
 
 @dataclass(frozen=True)

@@ -1105,6 +1105,23 @@ batch again automatically, because that repeats what already ran. Take a fresh
 screenshot and decide; `is_transient()` answers `False` for it. `context=True`
 works as it does on a single action.
 
+**Act and look in one request.** `screenshot=True` answers with the screen after
+the batch as `done.screenshot` (a `ScreenshotInfo`), a fresh capture taken 700 ms
+after the last action:
+
+```python
+done = c.input_batch(
+    [{"type": "click", "x": 640, "y": 400, "button": "left"}],
+    screenshot={"settle_ms": 500, "scale": 0.5},
+)
+png = done.screenshot.data if done.screenshot else None  # else done.screenshot_error says why
+```
+
+A mapping takes `settle_ms` (0 to 5000) and `screenshot()`'s `width`, `scale`,
+`format` and `quality`. A batch that stops part-way carries its picture on
+`e.result.screenshot`. It costs the rate limit what a batch and a screenshot
+cost apart. A macOS computer answers only the full-size PNG.
+
 **A batch can wait for the screen.** A `wait_for` step holds the batch until a
 condition is met, so it moves on when the screen has answered rather than after
 a guessed `wait`:

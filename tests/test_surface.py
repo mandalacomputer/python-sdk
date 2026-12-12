@@ -1280,6 +1280,12 @@ def exercise_everything(client: mc.Client) -> None:
     # An OpenAI batch, every action type in one, and again asking for context.
     c.input_batch(OPENAI_BATCH)
     c.input_batch([{"type": "wait"}], context=True)
+    # The screen after a batch (OPL-7059): the settle and every shape name.
+    c.input_batch(
+        [{"type": "wait"}],
+        screenshot={"settle_ms": 0, "scale": 0.5, "format": "jpeg", "quality": 60},
+    )
+    c.input_batch([{"type": "wait"}], screenshot={"width": 640})
     c.key("ctrl", "c")
     c.hold_key("shift", seconds=1)
     c.wait(1)
@@ -1743,6 +1749,11 @@ async def exercise_everything_async(client: mc.AsyncClient) -> None:
     await c.paste("ls", shift=True)
     await c.input_batch(OPENAI_BATCH)
     await c.input_batch([{"type": "wait"}], context=True)
+    await c.input_batch(
+        [{"type": "wait"}],
+        screenshot={"settle_ms": 0, "scale": 0.5, "format": "jpeg", "quality": 60},
+    )
+    await c.input_batch([{"type": "wait"}], screenshot={"width": 640})
     await c.key("ctrl", "c")
     await c.hold_key("shift", seconds=1)
     await c.wait(1)

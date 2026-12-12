@@ -56,6 +56,7 @@ from ._computer import (
     CAPTURING,
     DESKTOP_PROBE,
     GUEST_PROBE,
+    INPUT_BATCH_SCREENSHOT_EXTRA,
     INPUT_BATCH_TIMEOUT,
     UNICODE_TYPE_TIMEOUT,
     BackgroundCommandFields,
@@ -143,6 +144,7 @@ from ._models import (
     GuestTokenSetting,
     GuestTokenSettingChange,
     InputBatchResult,
+    InputBatchScreenshot,
     InputContext,
     Listing,
     Move,
@@ -1941,6 +1943,7 @@ class AsyncComputer(ComputerFields):
         actions: Sequence[OpenAIComputerAction | OpenAIActionObject],
         *,
         context: bool = False,
+        screenshot: bool | InputBatchScreenshot = False,
     ) -> InputBatchResult:
         """Run a batch of OpenAI computer actions, in order, as one request.
 
@@ -1960,6 +1963,25 @@ class AsyncComputer(ComputerFields):
         interleaves. ``screenshot`` is a marker answered with ``ok``: read the
         picture with :meth:`screenshot` afterwards. ``context=True`` adds the
         desktop after the batch, as :meth:`click` does.
+
+        **Acting and looking in one call.** ``screenshot=True`` answers with
+        the screen after the batch as ``result.screenshot`` (a
+        :class:`~mandala_computer.ScreenshotInfo`): a fresh capture taken
+        700 ms after the last action, so a loop that acts and then looks makes
+        one request instead of two. A mapping shapes it as :meth:`screenshot`
+        does — ``width``, ``scale``, ``format``, ``quality`` — and
+        ``settle_ms`` (0 to 5000) changes the wait::
+
+            done = c.input_batch(call.actions, screenshot={"settle_ms": 500, "scale": 0.5})
+            png = done.screenshot.data if done.screenshot else None
+
+        A batch that stops part-way carries its picture too, on
+        ``InputBatchError.result.screenshot``. When the picture cannot be taken
+        the batch is still answered, with ``screenshot_error`` saying why. It
+        costs the account's rate limit what the batch and a screenshot cost
+        apart. A macOS computer answers only the full-size PNG: a shape there
+        is refused with a :class:`~mandala_computer.ConflictError` before
+        anything runs.
 
         A batch may also hold checks, which are this platform's rather than
         OpenAI's: ``{"type": "wait_for", "until": "screen_changed"}`` holds the
@@ -1996,20 +2018,25 @@ class AsyncComputer(ComputerFields):
         Sent with a deadline of at least 108 seconds, whatever the client's
         default: the platform's proxy allows the batch 93.
         """
-        params = _api.input_params(context)
+        params = _api.input_batch_params(context, screenshot)
+        asked = bool(_api.input_params(context))
         body = _api.input_batch_body(actions)
         path = _api.computer_action(self.id, "input")
         where = f"POST {path}"
+        # The settle and the capture come on top of the batch's own allowance.
+        timeout = INPUT_BATCH_TIMEOUT + (
+            INPUT_BATCH_SCREENSHOT_EXTRA if params and "screenshot" in params else 0
+        )
         try:
             data = await self._t.json_object(
-                "POST", path, json=body, params=params, timeout=INPUT_BATCH_TIMEOUT
+                "POST", path, json=body, params=params, timeout=timeout
             )
         except APIError as exc:
             error = _input_batch_refusal(exc, where)
             if error is exc:
                 raise
             raise error from None
-        return _input_batch_outcome(data, len(body), where, bool(params))
+        return _input_batch_outcome(data, len(body), where, asked)
 
     async def cursor_position(self) -> tuple[int, int] | None:
         """Where the pointer is, or ``None`` if nothing has placed it yet.

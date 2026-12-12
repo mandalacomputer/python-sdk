@@ -72,6 +72,18 @@ This is the summary you read to decide whether to upgrade.
   `view_url`, `terminal_url`, `events_url`) also accept their credential in a
   `Sec-WebSocket-Protocol` entry instead of the URL. `False` when the platform
   does not send it, and for anything but a literal `true`.
+- `computer.input_batch(actions, screenshot=...)` (and the same on
+  `AsyncComputer`): the batch answers with the screen after it as
+  `result.screenshot` (a `ScreenshotInfo`: bytes, media type, and the capture
+  it was cut from), so a loop that acts and then looks makes one request
+  instead of two. `True` takes a full-size PNG 700 ms after the last action; a
+  mapping takes `settle_ms` (0 to 5000) and the shape options `screenshot()`
+  takes (`width`, `scale`, `format`, `quality`; not `region`), checked before
+  anything is sent. A batch that stops part-way carries its picture on
+  `InputBatchError.result.screenshot`, and a picture that could not be taken is
+  `result.screenshot_error` beside a batch that still ran. The call costs the
+  rate limit what a batch and a screenshot cost apart. On a macOS computer only
+  the full-size PNG is available. New type `InputBatchScreenshot`.
 
 ## [0.32.0] - 2026-12-11
 
