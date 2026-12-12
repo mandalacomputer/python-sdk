@@ -80,8 +80,9 @@ This is the summary you read to decide whether to upgrade.
   mapping takes `settle_ms` (0 to 5000) and the shape options `screenshot()`
   takes (`width`, `scale`, `format`, `quality`; not `region`), checked before
   anything is sent. A batch that stops part-way carries its picture on
-  `InputBatchError.result.screenshot`, and a picture that could not be taken is
-  `result.screenshot_error` beside a batch that still ran. The call costs the
+  `InputBatchError.result.screenshot`, and a picture that could not be taken
+  or read is `result.screenshot_error` beside a batch that still ran: a bad
+  picture never costs the batch's own result. The call costs the
   rate limit what a batch and a screenshot cost apart. On a macOS computer only
   the full-size PNG is available. New type `InputBatchScreenshot`.
 

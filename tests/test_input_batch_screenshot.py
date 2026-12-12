@@ -132,13 +132,59 @@ def test_refused_before_anything_is_sent(computer: mc.Computer, option: Any, sai
     assert not respx.calls
 
 
+@pytest.mark.parametrize(
+    "picture",
+    [
+        {"media_type": "image/png", "data": "no!"},
+        {"media_type": "text/plain", "data": SHOT["data"]},
+        {"media_type": "image/png"},
+        "a picture",
+    ],
+)
 @respx.mock
-def test_a_picture_that_is_not_base64_is_refused(computer: mc.Computer) -> None:
+def test_a_picture_that_cannot_be_read_leaves_the_batch(
+    computer: mc.Computer, picture: Any
+) -> None:
+    respx.post(INPUT).mock(httpx.Response(200, json=done(screenshot=picture)))
+    result = computer.input_batch([{"type": "wait"}], screenshot=True)
+    assert result.ok and result.completed == 1
+    assert result.screenshot is None
+    assert result.screenshot_error == "the screenshot in the answer could not be read"
+
+
+@respx.mock
+def test_a_stopped_batch_with_an_unreadable_picture_still_raises_input_batch_error(
+    computer: mc.Computer,
+) -> None:
     respx.post(INPUT).mock(
-        httpx.Response(200, json=done(screenshot={"media_type": "image/png", "data": "no!"}))
+        httpx.Response(
+            409,
+            json={
+                "ok": False,
+                "completed": 1,
+                "failed_index": 1,
+                "error": "batch stopped at action 1",
+                "results": [{"ok": True}],
+                "screenshot": {"media_type": "image/png", "data": "no!"},
+                "screenshot_error": 7,
+            },
+        )
     )
-    with pytest.raises(mc.MandalaError, match="screenshot.data"):
-        computer.input_batch([{"type": "wait"}], screenshot=True)
+    with pytest.raises(mc.InputBatchError) as stopped:
+        computer.input_batch([{"type": "wait"}, {"type": "wait"}], screenshot=True)
+    assert stopped.value.result.completed == 1 and stopped.value.result.failed_index == 1
+    assert stopped.value.result.screenshot is None
+    assert stopped.value.result.screenshot_error == "the screenshot in the answer could not be read"
+
+
+@respx.mock
+def test_a_capture_name_is_kept_without_its_size(computer: mc.Computer) -> None:
+    respx.post(INPUT).mock(
+        httpx.Response(200, json=done(screenshot={**SHOT, "capture_size": None}))
+    )
+    shot = computer.input_batch([{"type": "wait"}], screenshot=True).screenshot
+    assert shot is not None
+    assert shot.capture == "0123456789abcdef" and shot.capture_size is None
 
 
 @respx.mock
@@ -153,3 +199,21 @@ async def test_the_async_half_asks_and_reads_the_same_way() -> None:
     }
     assert route.calls.last.request.extensions["timeout"]["read"] >= 128
     assert result.screenshot is not None and result.screenshot.data == PNG
+    respx.post(INPUT).mock(
+        httpx.Response(
+            409,
+            json={
+                "ok": False,
+                "completed": 0,
+                "failed_index": 0,
+                "error": "stopped",
+                "results": [],
+                "screenshot": {"media_type": "image/png", "data": "no!"},
+            },
+        )
+    )
+    async with mc.AsyncClient("gck_test", base_url=BASE) as client:
+        c = mc.AsyncComputer(client._t, COMPUTER)
+        with pytest.raises(mc.InputBatchError) as stopped:
+            await c.input_batch([{"type": "wait"}], screenshot=True)
+    assert stopped.value.result.screenshot_error == "the screenshot in the answer could not be read"

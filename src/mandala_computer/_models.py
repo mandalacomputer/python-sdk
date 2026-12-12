@@ -11,7 +11,7 @@ import binascii
 import builtins
 import math
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum, auto
@@ -27,7 +27,7 @@ from typing import (
     overload,
 )
 
-from ._api import SECRET_ENV, SECRET_FILE
+from ._api import SECRET_ENV, SECRET_FILE, capture_name, capture_size
 from ._exceptions import MandalaError
 from ._timestamps import parse_rfc3339
 
@@ -2961,10 +2961,7 @@ class InputBatchResult:
             refuse("error", "a string when present")
         if not ok and at is None:
             refuse("failed_index", "present on a batch that stopped")
-        shot_error = d.get("screenshot_error")
-        if shot_error is not None and not isinstance(shot_error, str):
-            refuse("screenshot_error", "a string when present")
-        shot = d.get("screenshot")
+        shot, shot_error = _batch_picture(d)
         return cls(
             ok=ok,
             completed=int.__index__(completed),
@@ -2972,36 +2969,51 @@ class InputBatchResult:
             failed_index=at,
             error=error or None,
             raw=dict(d),
-            screenshot=None if shot is None else _batch_screenshot(shot, refuse),
+            screenshot=shot,
             screenshot_error=shot_error,
         )
 
 
-def _batch_screenshot(v: object, refuse: Callable[[str, str], NoReturn]) -> ScreenshotInfo:
-    """The picture in a batch answer: media type, base64 bytes, and its capture."""
+def _batch_picture(d: Mapping[str, Any]) -> tuple[ScreenshotInfo | None, str | None]:
+    """The picture in a batch answer, or why there is none.
+
+    Never raises: the actions have already run, and a picture that cannot be
+    read must not cost the caller the batch's own result (``completed``,
+    ``failed_index``), least of all on a batch that stopped part-way. An
+    unreadable picture is reported as :attr:`InputBatchResult.screenshot_error`.
+    """
+    said = d.get("screenshot_error")
+    error = said if isinstance(said, str) else None
+    v = d.get("screenshot")
+    if v is None:
+        return None, error
+    unreadable = "the screenshot in the answer could not be read"
     if not isinstance(v, Mapping):
-        refuse("screenshot", "an object when present")
+        return None, error or unreadable
     media = v.get("media_type")
-    if not isinstance(media, str) or not media.lower().startswith("image/"):
-        refuse("screenshot.media_type", "an image media type")
     raw = v.get("data")
-    if not isinstance(raw, str):
-        refuse("screenshot.data", "base64 text")
+    if (
+        not isinstance(media, str)
+        or not media.lower().startswith("image/")
+        or not isinstance(raw, str)
+    ):
+        return None, error or unreadable
     try:
         data = base64.b64decode(raw, validate=True)
     except (ValueError, binascii.Error):
-        refuse("screenshot.data", "base64 text")
-    capture = v.get("capture")
-    size = v.get("capture_size")
-    match = re.fullmatch(r"([1-9]\d{0,8})x([1-9]\d{0,8})", size) if isinstance(size, str) else None
-    # Both or neither, as screenshot_info reads the same two headers.
-    named = isinstance(capture, str) and re.fullmatch(r"[0-9a-f]{16}", capture) and match
-    return ScreenshotInfo(
-        data=data,
-        content_type=media,
-        suspended=False,
-        capture=capture if named else None,
-        capture_size=(int(match.group(1)), int(match.group(2))) if named and match else None,
+        return None, error or unreadable
+    # As screenshot_info reads the same two headers: the name when it is one,
+    # and its size only beside it.
+    capture = capture_name(v.get("capture"))
+    return (
+        ScreenshotInfo(
+            data=data,
+            content_type=media,
+            suspended=False,
+            capture=capture,
+            capture_size=capture_size(v.get("capture_size")) if capture else None,
+        ),
+        error,
     )
 
 
