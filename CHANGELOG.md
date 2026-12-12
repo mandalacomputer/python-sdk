@@ -44,6 +44,15 @@ This is the summary you read to decide whether to upgrade.
   the same response as the URL. A stream built over your own URL callable
   that answers a plain string keeps the URL form. Neither path prints the
   entry. (OPL-7236)
+- When the event stream offers the credential as a subprotocol, the async
+  client refuses a redirect to another origin rather than offering the
+  credential there; a same-origin redirect is still followed. The URL form
+  follows redirects as before. (OPL-7236)
+- The event stream and `mandala terminal` now hand `websockets` a logger that
+  blanks `token` query values and `mandala.auth.` entries, so its `DEBUG`
+  handshake lines (the request line and every request header) no longer carry
+  the socket credential, in either form. Records still go to the
+  `websockets.client` logger. (OPL-7236)
 
 ### Added
 

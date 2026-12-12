@@ -18,8 +18,11 @@ credential, as surely as the URL it came out of.
 from __future__ import annotations
 
 import base64
+import logging
+import re
 from dataclasses import dataclass, field
-from urllib.parse import unquote_plus
+from typing import Any
+from urllib.parse import unquote_plus, urlsplit
 
 #: The subprotocol the terminal and the event stream speak.
 TEXT_PROTOCOL = "mandala.v1"
@@ -100,3 +103,48 @@ def socket_offer(url: str, own: str, *, subprotocol_auth: bool) -> tuple[str, li
     if not credential:
         return url, None
     return stripped, [own, auth_entry(credential)]
+
+
+_ENTRY = re.compile(re.escape(AUTH_PREFIX) + r"[A-Za-z0-9_\-]*")
+_QUERY_TOKEN = re.compile(r"([?&])token=[^&#\s]*")
+
+
+def redact(text: str) -> str:
+    """``text`` with every subprotocol entry and ``token`` query value blanked."""
+    text = _ENTRY.sub(AUTH_PREFIX + "<redacted>", text)
+    return _QUERY_TOKEN.sub(r"\1token=<redacted>", text)
+
+
+class _RedactingLogger(logging.LoggerAdapter):  # type: ignore[type-arg]
+    """``websockets``' own logger, with credentials taken out of what it logs.
+
+    At ``DEBUG`` the library logs the request line and every request header of
+    the handshake: the URL's ``token`` and the ``Sec-WebSocket-Protocol``
+    header carrying the entry. The records still go to ``websockets.client``,
+    so whatever a program configured for that logger keeps working.
+    """
+
+    def log(self, level: int, msg: object, *args: Any, **kwargs: Any) -> None:
+        if not self.isEnabledFor(level):
+            return
+        clean = tuple(redact(a) if isinstance(a, str) else a for a in args)
+        if isinstance(msg, str):
+            msg = redact(msg)
+        self.logger.log(level, msg, *clean, **kwargs)
+
+
+def redacting_logger() -> logging.LoggerAdapter:  # type: ignore[type-arg]
+    """The logger every socket this SDK opens hands to ``websockets``."""
+    return _RedactingLogger(logging.getLogger("websockets.client"), {})
+
+
+def _origin(url: str) -> tuple[str, str, int | None]:
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    port = parts.port or {"ws": 80, "wss": 443}.get(scheme)
+    return scheme, (parts.hostname or "").lower(), port
+
+
+def same_origin(old: str, new: str) -> bool:
+    """Whether a redirect from ``old`` to ``new`` stays on the same origin."""
+    return _origin(old) == _origin(new)

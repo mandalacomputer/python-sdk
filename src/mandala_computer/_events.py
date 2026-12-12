@@ -38,7 +38,7 @@ from typing import Any
 
 from ._exceptions import ConnectionError, MandalaError
 from ._models import Window, _opt_num, _opt_whole, _text, _texts, _Wire, _wire
-from ._socket_auth import TEXT_PROTOCOL, SocketTarget, socket_offer
+from ._socket_auth import TEXT_PROTOCOL, SocketTarget, redacting_logger, same_origin, socket_offer
 
 __all__ = [
     "CHANNEL_EVENT_TYPES",
@@ -1462,20 +1462,45 @@ def _connect(
         open_timeout=open_timeout,
         max_queue=max_queue,
         subprotocols=None if subprotocols is None else [Subprotocol(p) for p in subprotocols],
+        logger=redacting_logger(),
     )
+
+
+def _same_origin_connect(guard: bool) -> Any:
+    """``websockets``' asyncio ``connect``, refusing to follow a redirect to
+    another origin.
+
+    The asyncio client follows redirects and offers the same subprotocols to
+    wherever it is sent, so a credential carried there would be handed to a
+    different server. (The sync client does not follow redirects.) Only when
+    ``guard`` — a connection offering subprotocols — so the URL form behaves
+    exactly as it did. The class is built on use for the reason the imports
+    in this section are deferred.
+    """
+    from websockets.asyncio.client import connect
+    from websockets.exceptions import SecurityError
+
+    class _Connect(connect):
+        def process_redirect(self, exc: Exception) -> Exception | str:
+            target = super().process_redirect(exc)
+            if isinstance(target, str) and guard and not same_origin(self.uri, target):
+                return SecurityError("refused a redirect to another origin")
+            return target
+
+    return _Connect
 
 
 async def _aconnect(
     url: str, *, open_timeout: float, max_queue: int, subprotocols: list[str] | None = None
 ) -> Any:
-    from websockets.asyncio.client import connect
     from websockets.typing import Subprotocol
 
-    return await connect(
+    return await _same_origin_connect(subprotocols is not None)(
         url,
         open_timeout=open_timeout,
         max_queue=max_queue,
         subprotocols=None if subprotocols is None else [Subprotocol(p) for p in subprotocols],
+        logger=redacting_logger(),
     )
 
 

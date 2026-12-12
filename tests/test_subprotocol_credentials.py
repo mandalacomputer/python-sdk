@@ -11,13 +11,16 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import logging
 import time
+import traceback
 from typing import Any
 
 import httpx
 import pytest
 import respx
 from websockets.exceptions import NegotiationError
+from websockets.typing import Subprotocol
 
 import mandala_computer as mc
 from mandala_computer import _cli, _events
@@ -331,10 +334,9 @@ def test_the_async_stream_moves_the_credential_too(monkeypatch: pytest.MonkeyPat
     assert dialer.protocols == [["mandala.v1", ENTRY]]
 
 
-def test_the_default_dialers_hand_the_protocols_to_websockets(
+def test_the_sync_dialer_hands_the_protocols_to_websockets(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import websockets.asyncio.client as aws
     import websockets.sync.client as ws
 
     seen: list[Any] = []
@@ -343,15 +345,10 @@ def test_the_default_dialers_hand_the_protocols_to_websockets(
         seen.append(kw.get("subprotocols"))
         return object()
 
-    async def aconnect(url: str, **kw: Any) -> object:
-        return connect(url, **kw)
-
     monkeypatch.setattr(ws, "connect", connect)
-    monkeypatch.setattr(aws, "connect", aconnect)
     _events._connect("wss://x.test/", open_timeout=1, max_queue=1, subprotocols=["a", "b"])
     _events._connect("wss://x.test/", open_timeout=1, max_queue=1)
-    asyncio.run(_events._aconnect("wss://x.test/", open_timeout=1, max_queue=1, subprotocols=["c"]))
-    assert seen == [["a", "b"], None, ["c"]]
+    assert seen == [["a", "b"], None]
 
 
 def test_a_failed_negotiation_does_not_print_the_entry() -> None:
@@ -449,3 +446,158 @@ def test_the_terminal_never_prints_the_entry(
     for text in (str(caught.value.code), out.out, out.err):
         assert ENTRY not in text
         assert TOKEN not in text
+
+
+# --- against a real handshake -----------------------------------------------
+#
+# The checks above stand in for the library. These run the real `websockets`
+# client against a local server, because what is being guarded — a redirect
+# the asyncio client follows on its own, and the headers it logs at DEBUG —
+# happens inside the library.
+
+
+class Server:
+    """A local websocket server recording what each handshake offered."""
+
+    def __init__(self, redirect: Any = None) -> None:
+        self.redirect = redirect
+        self.offered: list[str | None] = []
+
+    def __enter__(self) -> Server:  # noqa: PYI034
+        import threading
+        from http import HTTPStatus
+
+        from websockets.sync.server import serve
+
+        def process_request(connection: Any, request: Any) -> Any:
+            self.offered.append(request.headers.get("Sec-WebSocket-Protocol"))
+            if self.redirect is not None and request.path.startswith("/go"):
+                response = connection.respond(HTTPStatus.FOUND, "")
+                response.headers["Location"] = self.redirect(self)
+                return response
+            return None
+
+        def handler(connection: Any) -> None:
+            connection.send(hello_frame())
+
+        self._server = serve(
+            handler,
+            "127.0.0.1",
+            0,
+            process_request=process_request,
+            # The socket's own protocol when offered, and none when nothing is
+            # offered: the URL form offers nothing.
+            select_subprotocol=lambda connection, offered: (
+                Subprotocol("mandala.v1") if "mandala.v1" in offered else None
+            ),
+        )
+        self.port = self._server.socket.getsockname()[1]
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._server.shutdown()
+        self._thread.join(5)
+
+
+def test_the_async_dialer_refuses_a_cross_origin_redirect_with_the_entry() -> None:
+    from websockets.exceptions import SecurityError
+
+    with Server() as other, Server(redirect=lambda s: f"ws://127.0.0.1:{other.port}/") as first:
+
+        async def run() -> None:
+            await _events._aconnect(
+                f"ws://127.0.0.1:{first.port}/go",
+                open_timeout=5,
+                max_queue=1,
+                subprotocols=["mandala.v1", ENTRY],
+            )
+
+        with pytest.raises(SecurityError) as caught:
+            asyncio.run(run())
+        assert ENTRY not in str(caught.value)
+        assert other.offered == []
+
+
+def test_the_async_dialer_still_follows_a_same_origin_redirect() -> None:
+    with Server(redirect=lambda s: f"ws://127.0.0.1:{s.port}/there") as server:
+
+        async def run() -> str | None:
+            sock = await _events._aconnect(
+                f"ws://127.0.0.1:{server.port}/go",
+                open_timeout=5,
+                max_queue=1,
+                subprotocols=["mandala.v1", ENTRY],
+            )
+            try:
+                return sock.subprotocol  # type: ignore[no-any-return]
+            finally:
+                await sock.close()
+
+        assert asyncio.run(run()) == "mandala.v1"
+        assert server.offered == [f"mandala.v1, {ENTRY}", f"mandala.v1, {ENTRY}"]
+
+
+def test_the_url_form_follows_a_cross_origin_redirect_as_before() -> None:
+    with Server() as other, Server(redirect=lambda s: f"ws://127.0.0.1:{other.port}/") as first:
+
+        async def run() -> None:
+            sock = await _events._aconnect(
+                f"ws://127.0.0.1:{first.port}/go?token={TOKEN}", open_timeout=5, max_queue=1
+            )
+            await sock.close()
+
+        asyncio.run(run())
+        assert other.offered == [None]
+
+
+@pytest.mark.parametrize("dial", ["events", "aevents", "terminal"])
+def test_debug_logging_shows_neither_the_entry_nor_the_token(
+    dial: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The client's logger only: the local server here logs what it received,
+    # which is the server's business and not something this SDK runs.
+    caplog.set_level(logging.DEBUG, logger="websockets.client")
+    with Server() as server:
+        url = f"ws://127.0.0.1:{server.port}/events?session=a&token={TOKEN}"
+        stripped, protocols = socket_offer(url, "mandala.v1", subprotocol_auth=True)
+        if dial == "events":
+            _events._connect(stripped, open_timeout=5, max_queue=1, subprotocols=protocols).close()
+            _events._connect(url, open_timeout=5, max_queue=1).close()
+        elif dial == "aevents":
+
+            async def run() -> None:
+                for u, p in ((stripped, protocols), (url, None)):
+                    sock = await _events._aconnect(u, open_timeout=5, max_queue=1, subprotocols=p)
+                    await sock.close()
+
+            asyncio.run(run())
+        else:
+            _cli._connect(stripped, protocols).close()
+            _cli._connect(url).close()
+    client_lines = "\n".join(
+        r.getMessage() for r in caplog.records if r.name.startswith("websockets.client")
+    )
+    assert "Sec-WebSocket-Protocol" in client_lines
+    assert "mandala.auth.<redacted>" in client_lines
+    assert "token=<redacted>" in client_lines
+    assert ENTRY not in client_lines and TOKEN not in client_lines
+    assert server.offered == [f"mandala.v1, {ENTRY}", None]
+
+
+@pytest.mark.usefixtures("cli_env")
+def test_a_terminal_failure_carries_no_chained_exception(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import websockets.sync.client as ws
+
+    def connect(url: str, **kw: Any) -> object:
+        raise NegotiationError(f"unsupported subprotocol: {ENTRY}")
+
+    monkeypatch.setattr(ws, "connect", connect)
+    with pytest.raises(SystemExit) as caught:
+        _cli._connect(f"wss://term.test/?token={TOKEN}", ["mandala.v1", ENTRY])
+    rendered = "".join(traceback.format_exception(caught.value))
+    assert ENTRY not in rendered
+    assert TOKEN not in rendered

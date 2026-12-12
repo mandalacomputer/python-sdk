@@ -190,7 +190,7 @@ from ._models import (
 )
 from ._resources import OPERATION_WAIT_POLL, OPERATION_WAIT_TIMEOUT, _named_secret
 from ._schedules import AgentSchedule
-from ._socket_auth import TEXT_PROTOCOL, socket_offer
+from ._socket_auth import TEXT_PROTOCOL, redact, redacting_logger, socket_offer
 
 if TYPE_CHECKING:
     from websockets.sync.client import ClientConnection
@@ -1274,8 +1274,15 @@ def _connect(url: str, protocols: list[str] | None = None) -> ClientConnection:
     offered = None if protocols is None else [Subprotocol(p) for p in protocols]
     attempt = 0
     while True:
+        unreachable: str | None = None
         try:
-            return connect(url, max_size=_MAX_FRAME, compression=None, subprotocols=offered)
+            return connect(
+                url,
+                max_size=_MAX_FRAME,
+                compression=None,
+                subprotocols=offered,
+                logger=redacting_logger(),
+            )
         except InvalidStatus as e:
             response = e.response
             err = _terminal_refusal(response.status_code, bytes(response.body), response.headers)
@@ -1292,7 +1299,7 @@ def _connect(url: str, protocols: list[str] | None = None) -> ClientConnection:
             if after is not None and math.isfinite(after):
                 err.retry_after = after
         except OSError as e:
-            _die(f"could not reach the terminal: {_printable(str(e))}")
+            unreachable = f"could not reach the terminal: {_printable(redact(str(e)))}"
         except WebSocketException:
             # Not ``str(e)``: ``InvalidURI`` includes the full URI, and
             # ``terminal_url`` carries a credential with no expiry; so does
@@ -1300,7 +1307,11 @@ def _connect(url: str, protocols: list[str] | None = None) -> ClientConnection:
             # protocols a server answered with. The
             # ``InvalidStatus`` branch above prints only the platform's
             # sentence, which carries no token.
-            _die("could not open the terminal")
+            unreachable = "could not open the terminal"
+        if unreachable is not None:
+            # Outside the handler, so the refusal carries no chained exception
+            # whose text or traceback could quote the URL or the entry.
+            _die(unreachable)
         body = err.body if isinstance(err.body, dict) else {}
         if err.status == 409 and body.get("resume_required") is True:
             _die(f"this computer is {_SUSPENDED_TERMINAL}", "not_running")
