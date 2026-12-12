@@ -674,6 +674,28 @@ stated instead of two inferred. Where
 the socket *does* carry the clipboard the two do not fight over it: those
 methods write the same X `CLIPBOARD` selection the agent then offers onward.
 
+Every socket URL here carries its credential in a `token` query parameter.
+Where `c.vnc.subprotocol_auth` is `True` the computer also takes it in the
+WebSocket handshake instead, which keeps it out of the request line proxies and
+access logs repeat; the URL form still works but is deprecated there. Open the
+URL with `token` removed (keep every other parameter) and offer two
+subprotocols: the socket's own (`binary` for `url` and `view_url`, `mandala.v1`
+for `terminal_url` and `events_url`) and `mandala.auth.` followed by the
+credential as base64url without padding:
+
+```python
+import base64
+from urllib.parse import parse_qs, urlsplit
+
+
+def auth_entry(socket_url: str) -> str:
+    token = parse_qs(urlsplit(socket_url).query)["token"][0]
+    return "mandala.auth." + base64.urlsafe_b64encode(token.encode()).decode().rstrip("=")
+```
+
+`c.events()` and `mandala terminal` do this for you when the flag is set, and
+open the URL as returned when it is not.
+
 `vnc` is `None` on a computer that came from `list()`. That is deliberate on the
 platform's side: a desktop credential in every list response is a credential in
 every log line that ever captured one. Call `refresh()` to get one.
@@ -4911,8 +4933,11 @@ complete error frame; thrown stream errors expose its request ID and preserve
 `error.agent` accounting, without turning frame reasons or the successful
 stream's headers into retry advice. Sync and async clients expose the same fields.
 
-For your own WebSocket client, use the exact returned `events_url`, including
-its desktop capability. A REST Bearer key alone is insufficient; a REST call to
+For your own WebSocket client, use the returned `events_url` and its desktop
+capability: as returned, or, where `vnc.subprotocol_auth` is `True`, without its
+`token` and with that credential offered as a `mandala.auth.` subprotocol
+beside `mandala.v1` (see [Showing somebody the desktop](#showing-somebody-the-desktop)).
+A REST Bearer key alone is insufficient; a REST call to
 the events path returns guidance to use `events_url`.
 
 **401, 403 and 402 can arrive at the end of a wait, not only at the start.**

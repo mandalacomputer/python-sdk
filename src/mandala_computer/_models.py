@@ -885,6 +885,22 @@ class VncConnect:
     # old positional ``raw`` value here would make the hand-written repr render
     # that payload (and any credentials in it) as ``clipboard``.
     clipboard: bool = field(default=False, kw_only=True)
+    #: Whether this computer's sockets — :attr:`url`, :attr:`view_url`,
+    #: :attr:`terminal_url` and :attr:`events_url` — also accept their
+    #: credential in a ``Sec-WebSocket-Protocol`` entry instead of the URL.
+    #:
+    #: When it is ``True``, open the URL with its ``token`` parameter removed
+    #: (every other parameter stays) and offer two subprotocols: the socket's
+    #: own (``binary`` for the desktop, ``mandala.v1`` for the terminal and the
+    #: event stream) and ``mandala.auth.`` followed by the credential as
+    #: base64url without padding. :meth:`Computer.events` and ``mandala
+    #: terminal`` do this for you. A credential in a subprotocol stays out of
+    #: the request line, which is the part proxies and access logs repeat.
+    #:
+    #: ``False`` when the platform does not send it, and then only the URL form
+    #: works. The URLs carry ``token`` either way, so code that opens them as
+    #: they are keeps working; that form is deprecated where this is ``True``.
+    subprotocol_auth: bool = field(default=False, kw_only=True)
     raw: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
     @classmethod
@@ -926,6 +942,10 @@ class VncConnect:
             # is there, and this is the field where guessing yes is the costly
             # direction.
             clipboard=d.get("clipboard") is True,
+            # `is True` for the same reason: anything else — absent on a
+            # platform that does not offer the form yet, a string, a null —
+            # leaves the credential in the URL, which every platform accepts.
+            subprotocol_auth=d.get("subprotocol_auth") is True,
             raw=dict(d),
         )
 
@@ -964,7 +984,8 @@ class VncConnect:
             # Not a credential and not derived from one, so it is printed
             # whole. It is also the field somebody reading a repr to work out
             # why a paste went nowhere is looking for.
-            f"clipboard={self.clipboard!r})"
+            f"clipboard={self.clipboard!r}, "
+            f"subprotocol_auth={self.subprotocol_auth!r})"
         )
 
 

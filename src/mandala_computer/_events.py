@@ -38,6 +38,14 @@ from typing import Any
 
 from ._exceptions import ConnectionError, MandalaError
 from ._models import Window, _opt_num, _opt_whole, _text, _texts, _Wire, _wire
+from ._socket_auth import (
+    TEXT_PROTOCOL,
+    SocketTarget,
+    redact,
+    redacting_logger,
+    same_origin,
+    socket_offer,
+)
 
 __all__ = [
     "CHANNEL_EVENT_TYPES",
@@ -1352,7 +1360,9 @@ def _refusal(
             said = None
         if not isinstance(said, Mapping):
             said = None
-    detail = _text(said.get("error")) if said else ""
+    # Redacted: a server or proxy that quotes the request back would quote
+    # the credential with it, from the URL or the subprotocol entry.
+    detail = redact(_text(said.get("error"))) if said else ""
     if status == 409:
         if said is not None and _wire(said, "resume_required") is _Wire.TRUE:
             return _settle(
@@ -1450,16 +1460,76 @@ def _refusal(
 # makes API calls should not pay.
 
 
-def _connect(url: str, *, open_timeout: float, max_queue: int) -> Any:
+def _connect(
+    url: str, *, open_timeout: float, max_queue: int, subprotocols: list[str] | None = None
+) -> Any:
     from websockets.sync.client import connect
+    from websockets.typing import Subprotocol
 
-    return connect(url, open_timeout=open_timeout, max_queue=max_queue)
+    return connect(
+        url,
+        open_timeout=open_timeout,
+        max_queue=max_queue,
+        subprotocols=None if subprotocols is None else [Subprotocol(p) for p in subprotocols],
+        logger=redacting_logger(),
+    )
 
 
-async def _aconnect(url: str, *, open_timeout: float, max_queue: int) -> Any:
+def _same_origin_connect(guard: bool) -> Any:
+    """``websockets``' asyncio ``connect``, refusing to follow a redirect to
+    another origin.
+
+    The asyncio client follows redirects and offers the same subprotocols to
+    wherever it is sent, so a credential carried there would be handed to a
+    different server. (The sync client does not follow redirects.) Only when
+    ``guard`` — a connection offering subprotocols — so the URL form behaves
+    exactly as it did. The class is built on use for the reason the imports
+    in this section are deferred.
+    """
     from websockets.asyncio.client import connect
+    from websockets.exceptions import SecurityError
 
-    return await connect(url, open_timeout=open_timeout, max_queue=max_queue)
+    class _Connect(connect):
+        def process_redirect(self, exc: Exception) -> Exception | str:
+            target = super().process_redirect(exc)
+            if isinstance(target, str) and guard and not same_origin(self.uri, target):
+                return SecurityError("refused a redirect to another origin")
+            return target
+
+    return _Connect
+
+
+async def _aconnect(
+    url: str, *, open_timeout: float, max_queue: int, subprotocols: list[str] | None = None
+) -> Any:
+    from websockets.typing import Subprotocol
+
+    return await _same_origin_connect(subprotocols is not None)(
+        url,
+        open_timeout=open_timeout,
+        max_queue=max_queue,
+        subprotocols=None if subprotocols is None else [Subprotocol(p) for p in subprotocols],
+        logger=redacting_logger(),
+    )
+
+
+def _socket_for(
+    target: Any, cursor: str | None, watch: Sequence[str]
+) -> tuple[str, list[str] | None]:
+    """The URL to open for one connection, and the subprotocols to offer.
+
+    ``target`` is what the URL callable answered: a :class:`SocketTarget` from
+    a computer, which says whether that computer takes the credential as a
+    subprotocol, or a bare URL string, which is opened as it is. The resume
+    position and the nominated trees stay in the URL either way; only the
+    ``token`` moves, and only when the computer said it may.
+    """
+    if isinstance(target, SocketTarget):
+        url, auth = target.url, target.subprotocol_auth
+    else:
+        url, auth = target, False
+    full = with_watches(with_cursor(url, cursor), watch)
+    return socket_offer(full, TEXT_PROTOCOL, subprotocol_auth=auth)
 
 
 #: How many frames may sit in the library's receive buffer before it stops
@@ -1959,7 +2029,7 @@ class EventStream(_StreamBase):
         if budget <= 0:
             raise _Expired
         started = time.monotonic()
-        url = with_watches(with_cursor(self._url(budget), self._core.cursor), self._watch)
+        url, protocols = _socket_for(self._url(budget), self._core.cursor, self._watch)
         left = budget - (time.monotonic() - started)
         if left <= 0:
             raise ConnectionError(
@@ -1967,7 +2037,9 @@ class EventStream(_StreamBase):
                 "connect budget"
             )
         try:
-            sock = _connect(url, open_timeout=left, max_queue=self._max_queue)
+            sock = _connect(
+                url, open_timeout=left, max_queue=self._max_queue, subprotocols=protocols
+            )
         except Exception as exc:  # noqa: BLE001 — _connect_failed re-raises unknown errors
             raise _connect_failed(self._id, exc, watching=bool(self._watch)) from None
         self._sock = sock
@@ -2263,7 +2335,7 @@ class AsyncEventStream(_StreamBase):
         if budget <= 0:
             raise _Expired
         started = time.monotonic()
-        url = with_watches(with_cursor(await self._url(budget), self._core.cursor), self._watch)
+        url, protocols = _socket_for(await self._url(budget), self._core.cursor, self._watch)
         left = budget - (time.monotonic() - started)
         if left <= 0:
             raise ConnectionError(
@@ -2275,7 +2347,7 @@ class AsyncEventStream(_StreamBase):
         # stopped the stream during connect waited out the remaining
         # ``open_timeout`` of a socket nobody would read.
         connecting = asyncio.ensure_future(
-            _aconnect(url, open_timeout=left, max_queue=self._max_queue)
+            _aconnect(url, open_timeout=left, max_queue=self._max_queue, subprotocols=protocols)
         )
         stopping = asyncio.ensure_future(self._stop.wait())
         try:

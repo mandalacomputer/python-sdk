@@ -442,9 +442,10 @@ def test_terminal_closes_the_api_client_before_interacting(
     monkeypatch.setattr(client, "close", close)
     monkeypatch.setattr(_cli, "_client", lambda: client)
 
-    def interact(url: str) -> int:
+    def interact(url: str, protocols: list[str] | None = None) -> int:
         assert closed
         assert url == "wss://terminal.test"
+        assert protocols is None
         return 7
 
     monkeypatch.setattr(_cli, "_interact", interact)
@@ -467,7 +468,7 @@ def test_terminal_sizes_the_session_from_the_terminal_even_with_stdout_piped(
     monkeypatch.setattr(_cli, "_terminal_fd", lambda: 3)
     monkeypatch.setattr(_cli, "_terminal_size", lambda fd: (203, 51))
     seen: list[str] = []
-    monkeypatch.setattr(_cli, "_interact", lambda url: seen.append(url) or 0)
+    monkeypatch.setattr(_cli, "_interact", lambda url, protocols=None: seen.append(url) or 0)
 
     assert _cli.main(["terminal", "dev", "--session", "two"]) == 0
     assert seen == ["wss://terminal.test?session=two&cols=203&rows=51"]
@@ -481,7 +482,7 @@ def test_terminal_without_a_terminal_anywhere_sizes_nothing(
     _computer(_TERMINAL_COMPUTER)
     monkeypatch.setattr(_cli, "_terminal_fd", lambda: None)
     seen: list[str] = []
-    monkeypatch.setattr(_cli, "_interact", lambda url: seen.append(url) or 0)
+    monkeypatch.setattr(_cli, "_interact", lambda url, protocols=None: seen.append(url) or 0)
 
     assert _cli.main(["terminal", "dev"]) == 0
     assert seen == ["wss://terminal.test"]
@@ -847,7 +848,7 @@ def test_an_exit_frame_ends_the_interaction_without_waiting_for_close(
             self.closed = True
 
     ws = FakeConnection()
-    monkeypatch.setattr(_cli, "_connect", lambda url: ws)
+    monkeypatch.setattr(_cli, "_connect", lambda url, protocols=None: ws)
     monkeypatch.setattr(_cli.sys, "stdin", FakeFile())
     monkeypatch.setattr(_cli.sys, "stdout", FakeFile())
 
@@ -875,7 +876,7 @@ def test_raw_mode_is_restored_when_resize_setup_fails(
 
     restored: list[object] = []
     saved = object()
-    monkeypatch.setattr(_cli, "_connect", lambda url: FakeConnection())
+    monkeypatch.setattr(_cli, "_connect", lambda url, protocols=None: FakeConnection())
     monkeypatch.setattr(_cli.sys, "stdin", FakeFile())
     monkeypatch.setattr(_cli.sys, "stdout", FakeFile())
     monkeypatch.setattr(termios, "tcgetattr", lambda fd: saved)
@@ -919,7 +920,7 @@ def test_interaction_restores_the_previous_resize_handler(
 
     previous = _cli.signal.SIG_IGN
     installed: list[object] = []
-    monkeypatch.setattr(_cli, "_connect", lambda url: FakeConnection())
+    monkeypatch.setattr(_cli, "_connect", lambda url, protocols=None: FakeConnection())
     monkeypatch.setattr(_cli.sys, "stdin", FakeFile(False))
     monkeypatch.setattr(_cli.sys, "stdout", FakeFile(True))
     monkeypatch.setattr(_cli.signal, "getsignal", lambda signum: previous)
@@ -971,7 +972,7 @@ def test_resize_and_stdin_frames_use_the_sender_thread(
             pass
 
     ws = FakeConnection()
-    monkeypatch.setattr(_cli, "_connect", lambda url: ws)
+    monkeypatch.setattr(_cli, "_connect", lambda url, protocols=None: ws)
     monkeypatch.setattr(_cli.sys, "stdin", FakeFile(False))
     monkeypatch.setattr(_cli.sys, "stdout", FakeFile(True))
     reads = iter((b"guest input", b""))
@@ -1025,7 +1026,7 @@ def test_a_piped_stdout_still_sizes_the_guest_pty(
             pass
 
     ws = FakeConnection()
-    monkeypatch.setattr(_cli, "_connect", lambda url: ws)
+    monkeypatch.setattr(_cli, "_connect", lambda url, protocols=None: ws)
     monkeypatch.setattr(_cli.sys, "stdin", FakeFile(True))
     monkeypatch.setattr(_cli.sys, "stdout", FakeFile(False))
     monkeypatch.setattr(_cli.sys, "stderr", FakeFile(False))
@@ -1080,7 +1081,7 @@ def test_a_wedged_stdout_does_not_keep_the_local_terminal_raw(
         def close(self) -> None:
             pass
 
-    monkeypatch.setattr(_cli, "_connect", lambda url: FakeConnection())
+    monkeypatch.setattr(_cli, "_connect", lambda url, protocols=None: FakeConnection())
     monkeypatch.setattr(_cli.sys, "stdin", FakeFile(True))
     monkeypatch.setattr(_cli.sys, "stdout", FakeFile(False))
     monkeypatch.setattr(_cli.sys, "stderr", FakeFile(False))
@@ -1128,7 +1129,7 @@ def test_a_tty_stdout_is_written_unguarded(monkeypatch: pytest.MonkeyPatch) -> N
     def refuse(fd: int, timeout: float) -> bool:
         raise AssertionError("a terminal stdout needs no stall guard")
 
-    monkeypatch.setattr(_cli, "_connect", lambda url: FakeConnection())
+    monkeypatch.setattr(_cli, "_connect", lambda url, protocols=None: FakeConnection())
     monkeypatch.setattr(_cli.sys, "stdin", FakeFile())
     monkeypatch.setattr(_cli.sys, "stdout", FakeFile())
     monkeypatch.setattr(termios, "tcgetattr", lambda fd: object())
@@ -1173,7 +1174,7 @@ def test_stdin_reader_is_woken_and_joined_before_return(monkeypatch: pytest.Monk
 
     stdin_read, stdin_write = _cli.os.pipe()
     try:
-        monkeypatch.setattr(_cli, "_connect", lambda url: FakeConnection())
+        monkeypatch.setattr(_cli, "_connect", lambda url, protocols=None: FakeConnection())
         monkeypatch.setattr(_cli.sys, "stdin", FakeFile(stdin_read))
         monkeypatch.setattr(_cli.sys, "stdout", FakeFile(-1))
         monkeypatch.setattr(_cli.select, "select", watched_select)
@@ -1229,7 +1230,7 @@ def test_sender_is_joined_before_the_websocket_is_closed(
             assert tracked["pump_outbound"].joined
 
     monkeypatch.setattr(_cli.threading, "Thread", TrackedThread)
-    monkeypatch.setattr(_cli, "_connect", lambda url: FakeConnection())
+    monkeypatch.setattr(_cli, "_connect", lambda url, protocols=None: FakeConnection())
     monkeypatch.setattr(_cli.sys, "stdin", FakeFile())
     monkeypatch.setattr(_cli.sys, "stdout", FakeFile())
 
@@ -1283,7 +1284,7 @@ def test_a_send_the_peer_stopped_reading_does_not_wedge_the_shutdown(
             pass
 
     monkeypatch.setattr(_cli, "_SENDER_JOIN_TIMEOUT", 0.1)
-    monkeypatch.setattr(_cli, "_connect", lambda url: FakeConnection())
+    monkeypatch.setattr(_cli, "_connect", lambda url, protocols=None: FakeConnection())
     monkeypatch.setattr(_cli.sys, "stdin", FakeFile())
     monkeypatch.setattr(_cli.sys, "stdout", FakeFile())
     reads = iter((b"paste", b""))
@@ -1354,7 +1355,7 @@ def test_terminating_signal_restores_raw_tty_before_forwarding(
         def close(self) -> None:
             pass
 
-    monkeypatch.setattr(_cli, "_connect", lambda url: FakeConnection())
+    monkeypatch.setattr(_cli, "_connect", lambda url, protocols=None: FakeConnection())
     monkeypatch.setattr(_cli.sys, "stdin", FakeFile())
     monkeypatch.setattr(_cli.sys, "stdout", FakeFile())
     monkeypatch.setattr(termios, "tcgetattr", lambda fd: saved)
@@ -1458,7 +1459,7 @@ def test_queued_input_is_discarded_once_the_terminal_has_closed(
             pass
 
     monkeypatch.setattr(_cli, "_outbound_queue", lambda: outbound)
-    monkeypatch.setattr(_cli, "_connect", lambda url: FakeConnection())
+    monkeypatch.setattr(_cli, "_connect", lambda url, protocols=None: FakeConnection())
     monkeypatch.setattr(_cli.sys, "stdin", FakeFile())
     monkeypatch.setattr(_cli.sys, "stdout", FakeFile())
     reads = iter((b"one", b"two", b"three", b""))
@@ -1502,7 +1503,7 @@ def test_a_detach_is_not_reported_as_success(monkeypatch: pytest.MonkeyPatch, ca
         def close(self) -> None:
             pass
 
-    monkeypatch.setattr(_cli, "_connect", lambda url: DroppedConnection())
+    monkeypatch.setattr(_cli, "_connect", lambda url, protocols=None: DroppedConnection())
     monkeypatch.setattr(_cli.sys, "stdin", FakeFile())
     monkeypatch.setattr(_cli.sys, "stdout", FakeFile())
     monkeypatch.setattr(_cli.signal, "getsignal", lambda signum: _cli.signal.SIG_IGN)
@@ -1658,7 +1659,7 @@ def test_O02_profile_cli_paths(
                 httpx.Response(200, json={**_TERMINAL_COMPUTER, "id": "vm-1", "name": "dev"})
             )
             monkeypatch.setattr(_cli, "_terminal_fd", lambda: None)
-            monkeypatch.setattr(_cli, "_interact", lambda url: 0)
+            monkeypatch.setattr(_cli, "_interact", lambda url, protocols=None: 0)
             argv = ["terminal", "dev"]
     assert _cli.main(argv) == 0
     assert len(respx.calls) >= 1
@@ -3650,7 +3651,7 @@ def test_terminal_connection_failure_escapes_the_reason(monkeypatch: pytest.Monk
         def close(self) -> None:
             pass
 
-    monkeypatch.setattr(_cli, "_connect", lambda url: FakeConnection())
+    monkeypatch.setattr(_cli, "_connect", lambda url, protocols=None: FakeConnection())
     monkeypatch.setattr(_cli.sys, "stdin", FakeFile())
     monkeypatch.setattr(_cli.sys, "stdout", FakeFile())
     with pytest.raises(_cli._Failure) as caught:
