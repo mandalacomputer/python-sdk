@@ -280,7 +280,7 @@ from ._schedules import AgentSchedule, AgentScheduleFire, AgentSchedulePage, Age
 from ._uploads import FileUpload, UploadInterruptedError
 from ._webhooks import REPLAY_WINDOW_S, verify
 
-__version__ = "0.31.0"
+__version__ = "0.32.0"
 
 
 __all__ = [
