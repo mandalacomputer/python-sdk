@@ -674,31 +674,36 @@ stated instead of two inferred. Where
 the socket *does* carry the clipboard the two do not fight over it: those
 methods write the same X `CLIPBOARD` selection the agent then offers onward.
 
-Every socket URL here carries its credential in a `token` query parameter.
-Where `c.vnc.subprotocol_auth` is `True` the computer also takes it in the
+Each socket's credential has a field of its own: `vnc.token` for `url`,
+`terminal_url` and `events_url`, and `vnc.view_token` for `view_url`. The socket
+URLs also carry it today, in a `token` query parameter; do not read it from
+there, because the URLs are not promised to keep carrying it. Where
+`c.vnc.subprotocol_auth` is `True` the computer also takes the credential in the
 WebSocket handshake instead, which keeps it out of the request line proxies and
 access logs repeat. The URL form is deprecated as of 2026-12-12 and stops
 working on 2027-01-11: from that date a socket that presents its credential
 only as `?token=` is refused with the `401` a missing credential gets. Open the
-URL with `token` removed (keep every other parameter) and offer two
+URL with any `token` removed (keep every other parameter) and offer two
 subprotocols: the socket's own (`binary` for `url` and `view_url`, `mandala.v1`
 for `terminal_url` and `events_url`) and `mandala.auth.` followed by the
-credential as base64url without padding:
+credential from its field as base64url without padding:
 
 ```python
 import base64
-from urllib.parse import parse_qs, urlsplit
 
 
-def auth_entry(socket_url: str) -> str:
-    token = parse_qs(urlsplit(socket_url).query)["token"][0]
-    return "mandala.auth." + base64.urlsafe_b64encode(token.encode()).decode().rstrip("=")
+def auth_entry(credential: str) -> str:
+    return "mandala.auth." + base64.urlsafe_b64encode(credential.encode()).decode().rstrip("=")
+
+
+protocols = ["binary", auth_entry(c.vnc.token)]  # with vnc.url, token removed
 ```
 
-`c.events()` and `mandala-py terminal` do this for you when the flag is set, and
-open the URL as returned when it is not, the only form such a computer takes;
-that is refused from 2027-01-11 too, so check before then that the computers
-you use report `subprotocol_auth` `True`.
+`c.events()` and `mandala-py terminal` do this for you when the flag is set,
+with the credential from `vnc.token`, so they work the same whether or not the
+URL carries `?token=`. Where the flag is not set they open the URL as returned,
+the only form such a computer takes; that is refused from 2027-01-11 too, so
+check before then that the computers you use report `subprotocol_auth` `True`.
 
 `vnc` is `None` on a computer that came from `list()`. That is deliberate on the
 platform's side: a desktop credential in every list response is a credential in
@@ -4954,12 +4959,15 @@ complete error frame; thrown stream errors expose its request ID and preserve
 `error.agent` accounting, without turning frame reasons or the successful
 stream's headers into retry advice. Sync and async clients expose the same fields.
 
-For your own WebSocket client, use the returned `events_url` and its desktop
-capability: where `vnc.subprotocol_auth` is `True`, without its `token` and
-with that credential offered as a `mandala.auth.` subprotocol beside
-`mandala.v1` (see [Showing somebody the desktop](#showing-somebody-the-desktop)).
-Opening it as returned, with `?token=`, is deprecated and refused from
-2027-01-11.
+For your own WebSocket client, use the returned `events_url` and the controlling
+credential, `vnc.token`: where `vnc.subprotocol_auth` is `True`, without any
+`token` in the URL and with that credential offered as a `mandala.auth.`
+subprotocol beside `mandala.v1` (see
+[Showing somebody the desktop](#showing-somebody-the-desktop)). Opening it as
+returned, with `?token=`, is deprecated and refused from 2027-01-11. An
+`EventStream` or `AsyncEventStream` built on a URL callable of your own can
+answer a `SocketTarget(url, subprotocol_auth, credential)` rather than a bare
+string, so that it gets the same handling.
 A REST Bearer key alone is insufficient; a REST call to
 the events path returns guidance to use `events_url`.
 

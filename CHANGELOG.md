@@ -9,6 +9,28 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+### Added
+
+- `SocketTarget` is exported, with a new optional `credential`: a URL
+  callable you hand an `EventStream` or `AsyncEventStream` can answer
+  `SocketTarget(url, subprotocol_auth, credential)` instead of a bare string,
+  and the stream then sends `credential` as the `mandala.auth.` subprotocol
+  entry wherever `subprotocol_auth` is `True`, with any `token` taken out of
+  the URL. Its repr shows neither the URL nor the credential.
+
+### Changed
+
+- **The socket credential is taken from the field that carries it, not out of
+  the URL.** `Computer.events()` (sync and async, and what is built on it) and
+  `mandala-py terminal` read the credential from `vnc.token` and, wherever
+  `vnc.subprotocol_auth` is `True`, send it as the `mandala.auth.` subprotocol
+  entry with every `token` taken out of the URL. A returned URL with no
+  `token` is the normal case and opens exactly as one that carries it does;
+  if the URL's `token` and the field differ, the field's credential is the one
+  sent. Before this release they read the credential out of the URL's `token`
+  parameter, so a URL without one fell back to the URL form and could not
+  authenticate.
+
 ### Deprecated
 
 - **A socket credential in the URL's `token` query parameter, on the
@@ -16,10 +38,11 @@ This is the summary you read to decide whether to upgrade.
   date the platform refuses a desktop, terminal or event-stream socket that
   presents its credential only as `?token=`, with the `401` a missing
   credential gets; the credential has to arrive as the `mandala.auth.`
-  subprotocol entry described under `vnc.subprotocol_auth`. Since 0.33.0,
-  `Computer.events()` (sync and async) and `mandala-py terminal` already send it
-  that way wherever `vnc.subprotocol_auth` is `True`. What still sends
-  `?token=`, and so stops working on that date:
+  subprotocol entry described under `vnc.subprotocol_auth`.
+  `Computer.events()` (sync and async) and `mandala-py terminal` already send
+  it that way wherever `vnc.subprotocol_auth` is `True` (since 0.33.0), taking
+  it from `vnc.token` whether or not the URL carries `?token=` (since this
+  release). What still sends `?token=`, and so stops working on that date:
   - **A computer whose `vnc.subprotocol_auth` is `False`.** For it,
     `events()` and `mandala-py terminal` open the URL as returned, because
     offering a subprotocol the computer does not advertise fails the
@@ -28,12 +51,14 @@ This is the summary you read to decide whether to upgrade.
     `subprotocol_auth` `True`, and contact support about any that do not.
   - **An `EventStream` or `AsyncEventStream` you construct yourself with a URL
     callable that answers a plain string.** A string is opened as it is, with
-    its `?token=`, whatever the computer advertises. Use
-    `Computer.events()` / `AsyncComputer.events()` instead before that date.
+    its `?token=` if it has one, whatever the computer advertises. Answer a
+    `SocketTarget(url, subprotocol_auth, credential)` instead, or use
+    `Computer.events()` / `AsyncComputer.events()`, before that date.
   - **Your own client opening `vnc.url`, `vnc.view_url`, `vnc.terminal_url` or
     `vnc.events_url` as returned.** Open it without `token` and offer the
-    credential as the subprotocol entry, as the README shows under "Showing
-    somebody the desktop".
+    credential from `vnc.token` (`vnc.view_token` for `view_url`) as the
+    subprotocol entry, as the README shows under "Showing somebody the
+    desktop".
   - **0.32.0 or older**, which always sends `?token=`: upgrade.
 
 ## [0.33.0] - 2026-12-12

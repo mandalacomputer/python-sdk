@@ -1213,10 +1213,13 @@ def _cmd_terminal(args: argparse.Namespace) -> int:
         from urllib.parse import quote, urlencode
 
         url += ("&" if "?" in url else "?") + urlencode(params, quote_via=quote)
-    # On a computer that takes it, the credential moves out of the URL into a
-    # subprotocol entry; the session and size stay where they are. Without the
-    # flag the URL is opened exactly as before, which every platform accepts.
-    url, protocols = socket_offer(url, TEXT_PROTOCOL, subprotocol_auth=vnc.subprotocol_auth)
+    # On a computer that takes it, the credential — from its own field, not out
+    # of the URL — goes in a subprotocol entry and any `token` leaves the URL;
+    # the session and size stay where they are. Without the flag the URL is
+    # opened exactly as before, which every platform accepts.
+    url, protocols = socket_offer(
+        url, TEXT_PROTOCOL, subprotocol_auth=vnc.subprotocol_auth, credential=vnc.token
+    )
     return _interact(url, protocols)
 
 

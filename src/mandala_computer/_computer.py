@@ -7114,7 +7114,9 @@ class Computer(ComputerFields):
             # The flag rides with the URL it was read beside, so a reconnect
             # after the computer moved to a host that does not offer the
             # subprotocol form falls back to the URL form on its own.
-            return SocketTarget(vnc.events_url, vnc.subprotocol_auth)
+            # The credential from its own field, not out of the URL, which is
+            # not promised to keep carrying it.
+            return SocketTarget(vnc.events_url, vnc.subprotocol_auth, vnc.token)
         if vnc is None:
             # An API key that expires is never given a connect surface, whatever
             # state the computer is in, so that answer is final.
