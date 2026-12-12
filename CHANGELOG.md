@@ -17,11 +17,11 @@ This is the summary you read to decide whether to upgrade.
   presents its credential only as `?token=`, with the `401` a missing
   credential gets; the credential has to arrive as the `mandala.auth.`
   subprotocol entry described under `vnc.subprotocol_auth`. Since 0.33.0,
-  `Computer.events()` (sync and async) and `mandala terminal` already send it
+  `Computer.events()` (sync and async) and `mandala-py terminal` already send it
   that way wherever `vnc.subprotocol_auth` is `True`. What still sends
   `?token=`, and so stops working on that date:
   - **A computer whose `vnc.subprotocol_auth` is `False`.** For it,
-    `events()` and `mandala terminal` open the URL as returned, because
+    `events()` and `mandala-py terminal` open the URL as returned, because
     offering a subprotocol the computer does not advertise fails the
     handshake; from 2027-01-11 that is refused too. Upgrading does not change
     this path. Check before that date that the computers you use report

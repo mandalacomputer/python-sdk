@@ -695,7 +695,7 @@ def auth_entry(socket_url: str) -> str:
     return "mandala.auth." + base64.urlsafe_b64encode(token.encode()).decode().rstrip("=")
 ```
 
-`c.events()` and `mandala terminal` do this for you when the flag is set, and
+`c.events()` and `mandala-py terminal` do this for you when the flag is set, and
 open the URL as returned when it is not, the only form such a computer takes;
 that is refused from 2027-01-11 too, so check before then that the computers
 you use report `subprotocol_auth` `True`.
