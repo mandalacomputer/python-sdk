@@ -190,7 +190,7 @@ from ._models import (
 )
 from ._resources import OPERATION_WAIT_POLL, OPERATION_WAIT_TIMEOUT, _named_secret
 from ._schedules import AgentSchedule
-from ._socket_auth import TEXT_PROTOCOL, redact, redacting_logger, socket_offer
+from ._socket_auth import TEXT_PROTOCOL, redact, redact_value, redacting_logger, socket_offer
 
 if TYPE_CHECKING:
     from websockets.sync.client import ClientConnection
@@ -1242,11 +1242,7 @@ def _terminal_refusal(status: int, body: bytes, headers: Any) -> APIError:
         parsed = None
     # Every string redacted: a server or proxy that quotes the request back
     # would quote the credential with it, from the URL or the subprotocol entry.
-    data = (
-        {k: redact(v) if isinstance(v, str) else v for k, v in parsed.items()}
-        if isinstance(parsed, dict)
-        else {}
-    )
+    data = redact_value(parsed) if isinstance(parsed, dict) else {}
     text = data.get("error")
     message = text if isinstance(text, str) and text.strip() else "terminal refused"
     if "request_id" not in data:

@@ -617,6 +617,8 @@ def reflected(status: int) -> Any:
         {
             "error": f"refused {ENTRY} for /events?token={TOKEN}",
             "detail": f"offered mandala.v1, {ENTRY}",
+            "headers": {"Sec-WebSocket-Protocol": f"mandala.v1, {ENTRY}", ENTRY: 1},
+            "seen": [f"/events?token={TOKEN}", {"deeper": [ENTRY]}, 7, None, True],
         }
     ).encode()
     return InvalidStatus(Response(status, "refused", Headers(), body))
@@ -678,6 +680,10 @@ def test_a_terminal_refusal_that_quotes_the_credential_does_not_repeat_it(
         _cli._connect("wss://term.test/", ["mandala.v1", ENTRY])
     rendered = "".join(traceback.format_exception(caught.value)) + repr(caught.value.body)
     assert ENTRY not in rendered and TOKEN not in rendered
+    body = caught.value.body
+    assert isinstance(body, dict)
+    assert body["seen"][2:] == [7, None, True]
+    assert body["headers"]["Sec-WebSocket-Protocol"] == "mandala.v1, mandala.auth.<redacted>"
     assert "mandala.auth.<redacted>" in str(caught.value)
 
 

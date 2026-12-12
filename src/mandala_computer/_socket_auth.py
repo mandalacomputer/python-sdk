@@ -156,3 +156,14 @@ def _origin(url: str) -> tuple[str, str, int | None]:
 def same_origin(old: str, new: str) -> bool:
     """Whether a redirect from ``old`` to ``new`` stays on the same origin."""
     return _origin(old) == _origin(new)
+
+
+def redact_value(value: Any) -> Any:
+    """:func:`redact` over every string in a decoded JSON value, at any depth."""
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, dict):
+        return {redact_value(k): redact_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [redact_value(v) for v in value]
+    return value
