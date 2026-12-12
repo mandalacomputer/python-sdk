@@ -279,6 +279,7 @@ from ._results import (
     SynchronousResultPrefix,
 )
 from ._schedules import AgentSchedule, AgentScheduleFire, AgentSchedulePage, AgentSchedules
+from ._socket_auth import SocketTarget
 from ._uploads import FileUpload, UploadInterruptedError
 from ._webhooks import REPLAY_WINDOW_S, verify
 
@@ -466,6 +467,7 @@ __all__ = [
     "Snapshot",
     "SnapshotHoldings",
     "SnapshotPurge",
+    "SocketTarget",
     "SshAccess",
     "SshKey",
     "SshKeyChallenge",

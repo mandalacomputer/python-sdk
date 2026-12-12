@@ -1520,16 +1520,17 @@ def _socket_for(
 
     ``target`` is what the URL callable answered: a :class:`SocketTarget` from
     a computer, which says whether that computer takes the credential as a
-    subprotocol, or a bare URL string, which is opened as it is. The resume
-    position and the nominated trees stay in the URL either way; only the
-    ``token`` moves, and only when the computer said it may.
+    subprotocol and carries the credential from its field, or a bare URL
+    string, which is opened as it is. The resume position and the nominated
+    trees stay in the URL either way; only the credential moves, and only
+    when the computer said it may.
     """
     if isinstance(target, SocketTarget):
-        url, auth = target.url, target.subprotocol_auth
+        url, auth, credential = target.url, target.subprotocol_auth, target.credential
     else:
-        url, auth = target, False
+        url, auth, credential = target, False, None
     full = with_watches(with_cursor(url, cursor), watch)
-    return socket_offer(full, TEXT_PROTOCOL, subprotocol_auth=auth)
+    return socket_offer(full, TEXT_PROTOCOL, subprotocol_auth=auth, credential=credential)
 
 
 #: How many frames may sit in the library's receive buffer before it stops

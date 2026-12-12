@@ -5,6 +5,9 @@ socket credential as a ``mandala.auth.<base64url>`` subprotocol entry, offered
 beside the socket's own protocol, on a URL with ``token`` removed. Anything
 else — the flag absent, false, or not a literal true — keeps the URL form
 exactly as it was, with no subprotocols offered at all.
+
+The credential comes from its field (``vnc.token``), not out of the URL
+(OPL-7286), so a URL without ``token`` opens the same way as one with it.
 """
 
 from __future__ import annotations
@@ -61,6 +64,21 @@ COMPUTER = {
 
 def with_flag(flag: Any = True) -> dict[str, Any]:
     return {**COMPUTER, "vnc": {**VNC, "subprotocol_auth": flag}}
+
+
+def without_url_token(flag: Any = True, in_url: str | None = None) -> dict[str, Any]:
+    """A computer whose URLs carry no ``token`` (``in_url=None``), or a
+    different one, while ``vnc.token`` holds the credential."""
+    q = "" if in_url is None else f"?token={in_url}"
+    vnc = {
+        **VNC,
+        "url": f"wss://vnc.test/{q}",
+        "terminal_url": f"wss://term.test/terminal{q}",
+        "events_url": f"wss://events.test/events{q}",
+    }
+    if flag != "absent":
+        vnc["subprotocol_auth"] = flag
+    return {**COMPUTER, "vnc": vnc}
 
 
 def unpadded_b64url_decode(text: str) -> str:
@@ -137,6 +155,73 @@ def test_a_target_does_not_print_its_url() -> None:
     target = SocketTarget(f"wss://h.test/?token={TOKEN}", True)
     assert TOKEN not in repr(target)
     assert TOKEN not in str(target)
+
+
+def test_a_target_does_not_print_its_credential() -> None:
+    target = SocketTarget("wss://h.test/", True, TOKEN)
+    assert TOKEN not in repr(target) and TOKEN not in str(target)
+    assert "credential=<redacted>" in repr(target)
+    assert mc.SocketTarget is SocketTarget
+
+
+# --- the credential from its field ------------------------------------------
+
+
+def test_a_url_without_a_token_opens_with_the_field() -> None:
+    assert socket_offer(
+        "wss://h.test/t?session=a%2Fb&cols=80",
+        "mandala.v1",
+        subprotocol_auth=True,
+        credential=TOKEN,
+    ) == ("wss://h.test/t?session=a%2Fb&cols=80", ["mandala.v1", ENTRY])
+    assert socket_offer("wss://h.test/", "binary", subprotocol_auth=True, credential=TOKEN) == (
+        "wss://h.test/",
+        ["binary", ENTRY],
+    )
+
+
+def test_the_wire_is_the_same_whether_or_not_the_url_carries_the_token() -> None:
+    with_token = socket_offer(
+        f"wss://h.test/t?token={TOKEN}&session=x",
+        "mandala.v1",
+        subprotocol_auth=True,
+        credential=TOKEN,
+    )
+    without = socket_offer(
+        "wss://h.test/t?session=x", "mandala.v1", subprotocol_auth=True, credential=TOKEN
+    )
+    assert with_token == without == ("wss://h.test/t?session=x", ["mandala.v1", ENTRY])
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "wss://h.test/?token=stale&x=1",
+        "wss://h.test/?token=a&x=1&token=b",
+        "wss://h.test/?%74oken=stale&x=1",
+        "wss://h.test/?token=&x=1",
+    ],
+)
+def test_the_field_wins_over_a_different_url_token(url: str) -> None:
+    # The platform reads a URL's `token` before the entry, so every one leaves.
+    assert socket_offer(url, "mandala.v1", subprotocol_auth=True, credential=TOKEN) == (
+        "wss://h.test/?x=1",
+        ["mandala.v1", ENTRY],
+    )
+
+
+@pytest.mark.parametrize("url", ["wss://h.test/", f"wss://h.test/?token={TOKEN}"])
+def test_without_the_flag_the_field_changes_nothing(url: str) -> None:
+    assert socket_offer(url, "mandala.v1", subprotocol_auth=False, credential=TOKEN) == (url, None)
+
+
+def test_without_a_field_the_url_token_is_still_read() -> None:
+    assert socket_offer(
+        "wss://h.test/?token=a", "mandala.v1", subprotocol_auth=True, credential=""
+    ) == (
+        "wss://h.test/",
+        ["mandala.v1", "mandala.auth.YQ"],
+    )
 
 
 # --- the model --------------------------------------------------------------
@@ -318,6 +403,88 @@ def test_a_url_callable_that_answers_a_string_keeps_the_url_form(
 
 
 @respx.mock
+@pytest.mark.parametrize("in_url", [None, "stale"])
+def test_the_stream_opens_a_url_without_a_token_from_the_field(
+    in_url: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    respx.get(f"{BASE}/computers/vm-1").mock(
+        httpx.Response(200, json=without_url_token(True, in_url))
+    )
+    dialer = Dialer([hello_frame(), event_frame("c1")]).install(monkeypatch)
+    c = mc.Client("gck_test", base_url=BASE).computers.get("vm-1")
+    with c.events(reconnect=False, since="c0") as stream:
+        for _ in stream:
+            break
+    assert dialer.urls == ["wss://events.test/events?since=c0"]
+    assert dialer.protocols == [["mandala.v1", ENTRY]]
+
+
+@respx.mock
+def test_the_stream_puts_the_same_on_the_wire_with_or_without_the_url_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    wire = []
+    for body in (with_flag(), without_url_token(True)):
+        respx.get(f"{BASE}/computers/vm-1").mock(httpx.Response(200, json=body))
+        dialer = Dialer([hello_frame(), event_frame("c1")]).install(monkeypatch)
+        c = mc.Client("gck_test", base_url=BASE).computers.get("vm-1")
+        with c.events(reconnect=False, since="c0") as stream:
+            for _ in stream:
+                break
+        wire.append((dialer.urls, dialer.protocols))
+    assert wire[0] == wire[1]
+
+
+@respx.mock
+def test_the_stream_opens_a_url_without_a_token_as_given_without_the_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    respx.get(f"{BASE}/computers/vm-1").mock(httpx.Response(200, json=without_url_token("absent")))
+    dialer = Dialer([hello_frame(), event_frame("c1")]).install(monkeypatch)
+    c = mc.Client("gck_test", base_url=BASE).computers.get("vm-1")
+    with c.events(reconnect=False) as stream:
+        for _ in stream:
+            break
+    assert dialer.urls == ["wss://events.test/events"]
+    assert dialer.protocols == [None]
+
+
+def test_a_url_callable_can_answer_a_target_with_the_credential(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dialer = Dialer([hello_frame(), event_frame("c1")]).install(monkeypatch)
+    stream = mc.EventStream(
+        lambda budget: mc.SocketTarget("wss://events.test/", True, TOKEN),
+        "vm-1",
+        reconnect=False,
+    )
+    with stream:
+        for _ in stream:
+            break
+    assert dialer.urls == ["wss://events.test/"]
+    assert dialer.protocols == [["mandala.v1", ENTRY]]
+
+
+@respx.mock
+def test_the_async_stream_opens_a_url_without_a_token_from_the_field(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    respx.get(f"{BASE}/computers/vm-1").mock(httpx.Response(200, json=without_url_token(True)))
+    dialer = Dialer([hello_frame(), event_frame("c1")], cls=ASock).install(monkeypatch)
+
+    async def run() -> None:
+        async with mc.AsyncClient("gck_test", base_url=BASE) as client:
+            c = await client.computers.get("vm-1")
+            async with c.events(reconnect=False) as stream:
+                async for _ in stream:
+                    break
+
+    asyncio.run(run())
+    assert dialer.urls == ["wss://events.test/events"]
+    assert dialer.protocols == [["mandala.v1", ENTRY]]
+
+
+@respx.mock
 def test_the_async_stream_moves_the_credential_too(monkeypatch: pytest.MonkeyPatch) -> None:
     respx.get(f"{BASE}/computers/vm-1").mock(httpx.Response(200, json=with_flag()))
     dialer = Dialer([hello_frame(), event_frame("c1")], cls=ASock).install(monkeypatch)
@@ -391,6 +558,23 @@ def test_the_terminal_moves_the_credential_when_the_computer_offers_it(
             "wss://term.test/terminal?session=two&cols=120&rows=40",
             ["mandala.v1", ENTRY],
         )
+    ]
+
+
+@respx.mock
+@pytest.mark.usefixtures("cli_env")
+@pytest.mark.parametrize("in_url", [None, "stale"])
+def test_the_terminal_opens_a_url_without_a_token_from_the_field(
+    in_url: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    terminal_computer(without_url_token(True, in_url))
+    seen: list[tuple[str, Any]] = []
+    monkeypatch.setattr(
+        _cli, "_interact", lambda url, protocols=None: seen.append((url, protocols)) or 0
+    )
+    assert _cli.main(["terminal", "dev", "--session", "two"]) == 0
+    assert seen == [
+        ("wss://term.test/terminal?session=two&cols=120&rows=40", ["mandala.v1", ENTRY])
     ]
 
 

@@ -1,7 +1,11 @@
 """Carrying a socket's credential in ``Sec-WebSocket-Protocol`` (OPL-7236).
 
-Every websocket URL on a computer's connect surface carries its credential in
-a ``token`` query parameter. A computer whose ``vnc`` object says
+Every websocket on a computer's connect surface has its credential in a field
+of its own: ``vnc.token`` for the desktop, the terminal and the event stream,
+``vnc.view_token`` for the watch-only desktop. The URLs carry it too, today,
+in a deprecated ``token`` query parameter they are not promised to keep, so
+the credential is taken from the field and a URL without ``token`` is the
+normal case (OPL-7286). A computer whose ``vnc`` object says
 ``subprotocol_auth: true`` also accepts that credential as a subprotocol
 entry, which keeps it out of the request line: the part of a request that
 proxies, access logs and error messages repeat.
@@ -33,18 +37,29 @@ AUTH_PREFIX = "mandala.auth."
 
 @dataclass(frozen=True)
 class SocketTarget:
-    """A socket URL as the platform returned it, and whether the computer it
-    came from accepts the credential as a subprotocol.
+    """A socket URL as the platform returned it, whether the computer it came
+    from accepts the credential as a subprotocol, and the credential.
 
-    Read together from one response, so the flag always describes the URL it
-    travels with. The repr says neither, because the URL carries a credential.
+    What an event stream's URL callable may answer in place of a bare URL
+    string. Read together from one response, so the flag always describes
+    the URL it travels with. ``credential`` is the socket's credential from
+    its field (``vnc.token``); where ``subprotocol_auth`` is ``True`` it is
+    what the subprotocol entry carries, in preference to any ``token`` in the
+    URL, so a URL without ``token`` opens. ``None`` reads the credential out
+    of the URL's ``token``, as before 0.34.0.
+
+    The repr shows neither the URL nor the credential.
     """
 
     url: str = field(repr=False)
     subprotocol_auth: bool = False
+    credential: str | None = field(default=None, repr=False)
 
     def __repr__(self) -> str:
-        return f"SocketTarget(url=<redacted>, subprotocol_auth={self.subprotocol_auth!r})"
+        return (
+            f"SocketTarget(url=<redacted>, subprotocol_auth={self.subprotocol_auth!r}, "
+            f"credential={'<redacted>' if self.credential else None})"
+        )
 
 
 def auth_entry(credential: str) -> str:
@@ -89,20 +104,31 @@ def split_credential(url: str) -> tuple[str, str | None]:
     return stripped + (hash_mark + fragment if hash_mark else ""), credential
 
 
-def socket_offer(url: str, own: str, *, subprotocol_auth: bool) -> tuple[str, list[str] | None]:
+def socket_offer(
+    url: str, own: str, *, subprotocol_auth: bool, credential: str | None = None
+) -> tuple[str, list[str] | None]:
     """The URL to open and the subprotocols to offer with it.
 
-    With ``subprotocol_auth`` and a ``token`` to move: the URL without it, and
-    exactly ``[own, "mandala.auth.<credential>"]``. Otherwise the URL as it
+    With ``subprotocol_auth`` and a credential: the URL without any ``token``,
+    and exactly ``[own, "mandala.auth.<credential>"]``. Otherwise the URL as it
     was and no subprotocols at all — the form every platform accepts, which is
     what a computer that does not advertise the flag is given.
+
+    ``credential`` is the socket's credential from its field. It wins over a
+    ``token`` in the URL when the two differ: the field is the documented
+    source, and the platform reads a URL's ``token`` before the entry, so every
+    ``token`` is taken out for the field's to be the one used. A URL with no
+    ``token`` is the normal case and gives the same result as one with it.
+    Without ``credential`` (or with an empty one) the URL's ``token`` is read,
+    as before 0.34.0.
     """
     if not subprotocol_auth:
         return url, None
-    stripped, credential = split_credential(url)
-    if not credential:
+    stripped, in_url = split_credential(url)
+    chosen = credential or in_url
+    if not chosen:
         return url, None
-    return stripped, [own, auth_entry(credential)]
+    return stripped, [own, auth_entry(chosen)]
 
 
 _ENTRY = re.compile(re.escape(AUTH_PREFIX) + r"[A-Za-z0-9_\-]*")
