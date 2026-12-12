@@ -885,6 +885,16 @@ def deletion_timed_out(
     )
 
 
+#: How long :meth:`Operations.wait` waits by default: the length of a long clone.
+OPERATION_WAIT_TIMEOUT = 900.0
+#: Seconds between its polls by default.
+OPERATION_WAIT_POLL = 2.0
+#: How long :meth:`Snapshots.restore` waits for an accepted restore to end by
+#: default. A restore of a large snapshot or a long chain can take tens of
+#: minutes, so this is longer than :data:`OPERATION_WAIT_TIMEOUT`.
+RESTORE_WAIT_TIMEOUT = 2700.0
+
+
 class Snapshots:
     def __init__(self, transport: Transport) -> None:
         self._t = transport
@@ -923,21 +933,71 @@ class Snapshots:
         )
         return Listing.of([Snapshot.from_api(s) for s in data or []], incomplete)
 
-    def restore(self, snapshot_id: str, *, idempotency_key: str | None = None) -> LifecycleAck:
+    def restore(
+        self,
+        snapshot_id: str,
+        *,
+        idempotency_key: str | None = None,
+        wait: bool = True,
+        timeout: float = RESTORE_WAIT_TIMEOUT,
+        poll: float = OPERATION_WAIT_POLL,
+    ) -> LifecycleAck:
         """Roll a computer back to a snapshot, replacing its current disk.
 
-        Done when this returns. The answer's ``operation_id`` names the
-        operation the platform recorded for it, already ``succeeded``; it is
-        ``None`` where none could be recorded, and the restore happened either
-        way.
+        DONE WHEN THIS RETURNS, with the default ``wait=True``. The request
+        asks the platform to answer as soon as the restore is accepted
+        (``Prefer: respond-async``, OPL-6761), since a restore of a large
+        snapshot or a long chain can run for tens of minutes, longer than one
+        HTTP request should be held open. When it does (``202``), this waits on
+        the restore's operation with :meth:`Operations.wait` and returns once
+        it has ``succeeded``, raising
+        :class:`~mandala_computer.OperationFailedError` if it ``failed`` — its
+        ``code`` is, for example, ``restore_failed`` (the restore did not
+        finish; the sentence says what was left) or ``lost`` (how it ended is
+        no longer known: read the computer) — and
+        :class:`~mandala_computer.TimeoutError` if it is still running after
+        ``timeout`` seconds (default :data:`RESTORE_WAIT_TIMEOUT`, 45 minutes;
+        the restore is not stopped by that, only the waiting is). ``poll`` is
+        the seconds between reads (default :data:`OPERATION_WAIT_POLL`).
+
+        A platform that cannot answer early, or that predates the early answer,
+        answers ``200`` with the restore already finished; this returns at
+        once, polling nothing, exactly as before.
+
+        ``wait=False`` returns the platform's answer as soon as it lands. Its
+        :attr:`~mandala_computer.LifecycleAck.accepted` is ``True`` when the
+        restore was still running at the answer — wait on it with
+        ``client.operations.wait(ack.operation_id)`` — and ``False`` when it
+        had already finished::
+
+            ack = client.snapshots.restore(snap.id, wait=False)
+            if ack.accepted and ack.operation_id:
+                client.operations.wait(ack.operation_id, timeout=2700)
+
+        The returned ack's ``operation_id`` names the operation the platform
+        recorded for the restore. It is ``None`` where none could be recorded:
+        on a ``200`` the restore happened either way; on a ``202`` (rare) there
+        is nothing to wait on, so even with ``wait=True`` this returns the ack
+        with ``accepted=True`` and the restore still running — read the
+        computer's ``status`` to follow it.
+
+        Every refusal is raised from the request itself, as before. A second
+        restore of the same computer while one is running is a
+        :class:`~mandala_computer.ConflictError` (transient: retry later).
+        ``timeout`` and ``poll`` are checked before anything is sent, whether
+        or not ``wait`` is going to use them.
         """
-        return LifecycleAck.from_response(
+        check_wait_args(timeout, poll)
+        ack = LifecycleAck.from_response(
             self._t.request(
                 "POST",
                 _api.snapshot_action(snapshot_id, "restore"),
-                headers=_api.idempotency_headers(idempotency_key),
+                headers=_api.restore_headers(idempotency_key),
             )
         )
+        if wait and ack.accepted and ack.operation_id is not None:
+            Operations(self._t).wait(ack.operation_id, timeout=timeout, poll=poll)
+        return ack
 
     def clone(
         self,
@@ -3011,12 +3071,6 @@ class Workspaces:
         ``revoked_keys`` says how many."""
         path = _api.workspace(workspace_id)
         return WorkspaceDeleted.from_api(self._t.json_object("DELETE", path))
-
-
-#: How long :meth:`Operations.wait` waits by default: the length of a long clone.
-OPERATION_WAIT_TIMEOUT = 900.0
-#: Seconds between its polls by default.
-OPERATION_WAIT_POLL = 2.0
 
 
 def _operation_id_arg(operation: Operation | str) -> str:

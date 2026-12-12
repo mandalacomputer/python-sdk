@@ -501,7 +501,8 @@ PARAMETERS: dict[str, set[str]] = {
     "GET snapshots": {"query:allow_partial", "query:include"},
     "GET computers/:id/snapshots": set(),
     "POST computers/:id/snapshots": {"body:name", "body:memory"},
-    "POST snapshots/:id/restore": {"header:Idempotency-Key"},
+    # `Prefer: respond-async` asks for the early 202 (OPL-6761).
+    "POST snapshots/:id/restore": {"header:Idempotency-Key", "header:Prefer"},
     "POST snapshots/:id/clone": {
         "body:name",
         "body:memory",

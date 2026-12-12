@@ -115,6 +115,7 @@ from ._resources import (
     EPHEMERAL_DOC,
     OPERATION_WAIT_POLL,
     OPERATION_WAIT_TIMEOUT,
+    RESTORE_WAIT_TIMEOUT,
     SECRET_SET_RETRIES,
     Account,
     AgentRuns,
@@ -759,22 +760,38 @@ class AsyncSnapshots:
         return Listing.of([Snapshot.from_api(s) for s in data or []], incomplete)
 
     async def restore(
-        self, snapshot_id: str, *, idempotency_key: str | None = None
+        self,
+        snapshot_id: str,
+        *,
+        idempotency_key: str | None = None,
+        wait: bool = True,
+        timeout: float = RESTORE_WAIT_TIMEOUT,
+        poll: float = OPERATION_WAIT_POLL,
     ) -> LifecycleAck:
         """Roll a computer back to a snapshot, replacing its current disk.
 
-        Done when this returns. The answer's ``operation_id`` names the
-        operation the platform recorded for it, already ``succeeded``; it is
-        ``None`` where none could be recorded, and the restore happened either
-        way.
+        The async twin of :meth:`~mandala_computer.Snapshots.restore`, with the
+        same rules: done when this returns with the default ``wait=True`` (an
+        accepted ``202`` is waited on with :meth:`AsyncOperations.wait`,
+        raising :class:`~mandala_computer.OperationFailedError` if the restore
+        failed), and a ``200`` returned at once. ``wait=False`` returns the
+        answer as soon as it lands; its
+        :attr:`~mandala_computer.LifecycleAck.accepted` says whether the
+        restore was still running then, for
+        ``await client.operations.wait(ack.operation_id)``. A ``202`` with no
+        ``operation_id`` has nothing to wait on and is returned as it is.
         """
-        return LifecycleAck.from_response(
+        check_wait_args(timeout, poll)
+        ack = LifecycleAck.from_response(
             await self._t.request(
                 "POST",
                 _api.snapshot_action(snapshot_id, "restore"),
-                headers=_api.idempotency_headers(idempotency_key),
+                headers=_api.restore_headers(idempotency_key),
             )
         )
+        if wait and ack.accepted and ack.operation_id is not None:
+            await AsyncOperations(self._t).wait(ack.operation_id, timeout=timeout, poll=poll)
+        return ack
 
     async def clone(
         self,
