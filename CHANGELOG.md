@@ -9,6 +9,26 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+### Deprecated
+
+- **A socket credential in the URL's `token` query parameter, on the
+  platform: deprecated as of 2026-12-12, refused from 2027-01-11.** From that
+  date the platform refuses a desktop, terminal or event-stream socket that
+  presents its credential only as `?token=`, with the `401` a missing
+  credential gets; the credential has to arrive as the `mandala.auth.`
+  subprotocol entry described under `vnc.subprotocol_auth`. Since 0.33.0,
+  `Computer.events()` (sync and async) and `mandala terminal` already send it
+  that way wherever `vnc.subprotocol_auth` is `True`, so code that only uses
+  them needs no change. What does need one before that date: your own client
+  opening `vnc.url`, `vnc.view_url`, `vnc.terminal_url` or `vnc.events_url`
+  as returned (open it without `token` and offer the credential as the
+  subprotocol entry, as the README shows under "Showing somebody the
+  desktop"), and 0.32.0 or older, which always sends `?token=` (upgrade).
+
+  Where `vnc.subprotocol_auth` is `False`, `events()` and `mandala terminal`
+  still open the URL as returned, as before: that computer's sockets advertise
+  no other form. Nothing to change for that path.
+
 ## [0.33.0] - 2026-12-12
 
 ### Changed
