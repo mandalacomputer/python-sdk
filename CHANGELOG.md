@@ -29,9 +29,10 @@ This is the summary you read to decide whether to upgrade.
   5 s, at most 30 s), then read status and resend from the reported offset,
   within the same budget of 12 waits in a row. A `503` with no `reason` can
   also be a lost answer for a chunk that was staged, so the status is read
-  even after the first chunk: a `404` resends from offset 0, and an upload
-  that already published returns its receipt instead of a `409`. A `503` with `reason` `"draining"` or a `suspend_outcome`
-  still ends the upload at once. Sync and async.
+  even when the refused chunk is the first one: a `404` resends from offset
+  0, and an upload that already published returns its receipt instead of a
+  `409`. A `503` with `reason` `"draining"` or a `suspend_outcome` still ends
+  the upload at once. Sync and async.
 
 ## [0.34.0] - 2026-12-12
 
