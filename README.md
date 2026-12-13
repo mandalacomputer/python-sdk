@@ -4086,8 +4086,9 @@ known to be missing.
 
 `export()` takes the same filters and answers an `AuditLogExport` of up to
 10,000 entries as CSV (the default) or JSON Lines (`format="jsonl"`): the
-`content` bytes, `text`, `next_cursor` for the next batch and `complete`
-(`False` unless the platform said the window is whole). Each export is itself
+`content` bytes, `text`, `next_cursor` for the next batch, `complete`
+(`False` unless the platform said the window is whole) and `filename` (the
+name the platform gave the file, such as `audit-log.csv`, or `None`). Each export is itself
 recorded on the log. `client.account.audit_log` on `AsyncClient` has the same
 two methods, awaited.
 
@@ -4620,6 +4621,13 @@ and screenshots, input and commands stall or fail meanwhile. It resumes by
 itself once the host has space, and the field goes back to `None`; nothing
 needs doing. A stop meanwhile discards the paused session, and starting it
 again is refused with a `503` while the host is still low on disk space.
+
+A `stopped` computer whose last run its host ended for want of memory has
+`c.out_of_memory` set to an `OutOfMemory` — `reason` (`memory_limit`: it used
+more of the host's memory than it is allowed; `host_memory`: the host as a
+whole ran out and this computer was the one stopped) and `at`. Its disk is
+intact; whatever was only in its memory is lost. It can be started again at
+once, and the field goes back to `None` when it is. Not every host reports this.
 
 ### Files
 
@@ -5872,6 +5880,8 @@ python -m venv .venv && .venv/bin/pip install -e ".[dev]"
 An explicit `upload_id` resumes an existing receipt; 404 stays a refusal, never a restart. Typed API and validation errors keep their classes. The SDK tags errors, including cancellation, with `upload_id` when the exception permits attributes. Asyncio can replace cancellation exceptions across task boundaries (notably on Python 3.10), losing that attribute; catch inside the upload coroutine to inspect it, or retain the ID before starting. For guaranteed recovery after cancellation, choose an ID and stage the first chunk with `write_file_chunk` before calling `upload_file` with that ID. A create-only publish still checks the destination atomically, so another writer can occupy it after staging began.
 
 Linux computers with Python 3 support files up to 2 GiB using `upload_file`. It reads a seekable binary source in 4 MiB chunks. The sync and async clients have the same methods; async file reads run in a worker thread. Cancellation waits for an active source read to finish before returning, so the source can safely be closed or reused. Keep the source unchanged.
+
+A chunk refused before anything was staged is waited out and resent from the status the server reports: a `429` while another chunk for this computer or account is in flight, and a `503` with no `reason` (the host's upload buffers are all in use by other uploads) or `reason` `"contention"` (its guest-agent reply pool is full). Each wait honours `Retry-After` (else 5 s, at most 30 s); after 12 in a row the last refusal is raised. A `503` with `reason` `"draining"`, or any other refusal, ends the upload at once.
 
 ```python
 with open("dataset.bin", "rb") as source:

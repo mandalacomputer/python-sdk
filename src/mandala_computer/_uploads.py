@@ -12,14 +12,14 @@ from typing import IO, Any
 from ._exceptions import APIError, MandalaError, RateLimitError
 
 CHUNK_BUSY_WAITS = 12
-"""How many busy refusals in a row (chunk 429s and busy status reads)
+"""How many busy refusals in a row (chunk 429s and busy 503s, and busy status reads)
 :meth:`Computer.upload_file` waits out before raising."""
 
 CHUNK_BUSY_DEFAULT_WAIT = 5.0
-"""Seconds to wait after a chunk 429 that carries no usable ``Retry-After``."""
+"""Seconds to wait after a busy chunk refusal that carries no usable ``Retry-After``."""
 
 CHUNK_BUSY_MAX_WAIT = 30.0
-"""The longest single wait after a chunk 429, whatever ``Retry-After`` says."""
+"""The longest single wait after a busy chunk refusal, whatever ``Retry-After`` says."""
 
 
 @dataclass(frozen=True)
@@ -59,13 +59,32 @@ class UploadInterruptedError(MandalaError):
         )
 
 
-def chunk_busy_wait(error: RateLimitError, waits: int) -> float | None:
-    """Seconds to wait out a 429 on a chunk, or None once ``waits`` are spent.
+def busy_unavailable(error: APIError) -> bool:
+    """Whether a 503 is one an upload waits out: answered before anything was
+    staged, because the host's upload buffers were all in use by other uploads
+    or its guest-agent reply pool had no room (``reason`` ``"contention"``).
+
+    Such a refusal carries no ``reason`` or ``"contention"``. A ``"draining"``
+    one, or one that says it touched a suspend (``suspend_outcome``), is not
+    this, and is raised as is.
+    """
+    if error.status != 503 or error.reason not in (None, "contention"):
+        return False
+    return not (isinstance(error.body, Mapping) and "suspend_outcome" in error.body)
+
+
+def chunk_busy_wait(error: APIError, waits: int) -> float | None:
+    """Seconds to wait out a busy chunk refusal, or None to raise ``error``.
 
     The platform refuses a chunk with 429 while another chunk for the same
-    computer, or too many for the account, are still in flight. Nothing was
-    staged, so the remedy is to wait ``Retry-After``, read status and resend.
+    computer, or too many for the account, are still in flight, and with 503
+    while the host's upload buffers or guest-agent reply pool are full (see
+    :func:`busy_unavailable`). Nothing was staged, so the remedy is to wait
+    ``Retry-After``, read status and resend. Every other error, and any once
+    ``waits`` are spent, answers None.
     """
+    if not isinstance(error, RateLimitError) and not busy_unavailable(error):
+        return None
     if waits >= CHUNK_BUSY_WAITS:
         return None
     delay = error.retry_after
@@ -79,10 +98,11 @@ def status_busy_wait(error: APIError, waits: int) -> float | None:
 
     While another chunk for the same computer is being written, the status
     read can be refused with 429, or with 409 ``contention`` because that
-    chunk holds the computer's file channel. Both clear by waiting and share
-    the chunk budget. Every other error answers None and is raised as is.
+    chunk holds the computer's file channel; and like a chunk it can meet a
+    busy 503 (see :func:`busy_unavailable`). All of these clear by waiting and
+    share the chunk budget. Every other error answers None and is raised as is.
     """
-    if isinstance(error, RateLimitError):
+    if isinstance(error, RateLimitError) or busy_unavailable(error):
         return chunk_busy_wait(error, waits)
     if error.status == 409 and error.reason == "contention" and waits < CHUNK_BUSY_WAITS:
         return CHUNK_BUSY_DEFAULT_WAIT

@@ -383,6 +383,34 @@ async def test_export_defaults_to_csv_and_reads_paging_and_completeness(
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize(
+    "disposition,filename",
+    [
+        ('attachment; filename="audit-log.csv"', "audit-log.csv"),
+        ("attachment; filename*=UTF-8''audit%20log.csv", "audit log.csv"),
+        ("attachment; filename*=UTF-8''100%.csv", "100%.csv"),
+        ('attachment; filename="a;b.csv"', "a;b.csv"),
+        ("attachment; filename=audit-log.jsonl", "audit-log.jsonl"),
+        ('attachment; filename=""', None),
+        ("attachment", None),
+        (None, None),
+    ],
+)
+async def test_export_reads_the_filename_the_platform_named(
+    asynchronous: bool, disposition: str | None, filename: str | None
+) -> None:
+    headers = {"content-type": "text/csv"}
+    if disposition is not None:
+        headers["content-disposition"] = disposition
+    result, _ = await call(
+        lambda _r: httpx.Response(200, content=CSV.encode(), headers=headers),
+        asynchronous,
+        "export",
+    )
+    assert result.filename == filename
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
 async def test_export_sends_every_filter_and_reads_json_lines(asynchronous: bool) -> None:
     result, calls = await call(
         lambda r: export_response(r.url.params.get("format")),

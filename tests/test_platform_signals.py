@@ -51,6 +51,43 @@ def test_one_that_is_not_an_object_is_refused_rather_than_read_as_absent(field: 
         getattr(mc.Computer(None, {**RUNNING, field: "yes"}), field)  # type: ignore[arg-type]
 
 
+STOPPED: dict[str, Any] = {**RUNNING, "status": "stopped"}
+OOM = {"reason": "memory_limit", "at": "2026-12-12T09:30:00.000Z"}
+
+
+@pytest.mark.parametrize("cls", [mc.Computer, mc.AsyncComputer])
+def test_out_of_memory_reads_why_and_when(cls: Any) -> None:
+    c = cls(None, {**STOPPED, "out_of_memory": OOM})
+    assert c.out_of_memory == mc.OutOfMemory("memory_limit", "2026-12-12T09:30:00.000Z")
+    assert c.out_of_memory.raw == OOM
+    newer = cls(None, {**STOPPED, "out_of_memory": {"reason": "later", "at": "t"}})
+    assert newer.out_of_memory.reason == "later"
+
+
+@pytest.mark.parametrize("cls", [mc.Computer, mc.AsyncComputer])
+def test_out_of_memory_is_none_when_the_platform_leaves_it_out(cls: Any) -> None:
+    assert cls(None, STOPPED).out_of_memory is None
+    assert cls(None, {**STOPPED, "out_of_memory": None}).out_of_memory is None
+
+
+def test_an_out_of_memory_that_is_not_an_object_is_refused() -> None:
+    with pytest.raises(mc.MandalaError, match="out_of_memory"):
+        _ = mc.Computer(None, {**STOPPED, "out_of_memory": "yes"}).out_of_memory
+
+
+@respx.mock
+async def test_refresh_brings_an_out_of_memory_stop_in_and_out(client: Any) -> None:
+    route = respx.get(f"{BASE}/computers/vm-1").mock(
+        return_value=httpx.Response(200, json={**STOPPED, "out_of_memory": OOM})
+    )
+    c = computer(client)
+    await resolved(c.refresh())
+    assert c.out_of_memory is not None and c.out_of_memory.reason == "memory_limit"
+    route.return_value = httpx.Response(200, json=RUNNING)
+    await resolved(c.refresh())
+    assert c.out_of_memory is None
+
+
 @respx.mock
 async def test_refresh_brings_a_host_pause_in_and_out(client: Any) -> None:
     route = respx.get(f"{BASE}/computers/vm-1").mock(

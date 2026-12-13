@@ -108,6 +108,7 @@ from ._models import (
     Move,
     OpenAIActionObject,
     OpenAIComputerAction,
+    OutOfMemory,
     PageContext,
     PublicUrl,
     PublicUrls,
@@ -2121,6 +2122,24 @@ class ComputerFields:
         if not isinstance(value, Mapping):
             raise MandalaError(f"computer {self.id}: host_paused is not an object")
         return HostPaused.from_api(value)
+
+    @property
+    def out_of_memory(self) -> OutOfMemory | None:
+        """Set only on a ``stopped`` computer whose last run its host ended
+        because it ran out of memory: why, and when. Its disk is intact;
+        whatever was only in its memory, such as unsaved work, is lost. It can
+        be started again at once, and this goes back to ``None`` when it is.
+        Not every host reports this.
+
+        ``None`` otherwise, and on a platform that predates the field.
+        Refreshed by :meth:`refresh`.
+        """
+        value = self._data.get("out_of_memory")
+        if value is None:
+            return None
+        if not isinstance(value, Mapping):
+            raise MandalaError(f"computer {self.id}: out_of_memory is not an object")
+        return OutOfMemory.from_api(value)
 
     def _browser_proxy_state(
         self, expect_proxy: bool = False, start_failed: str = ""
@@ -5638,7 +5657,11 @@ class Computer(ComputerFields):
         buffer is free), the chunk is refused with
         :class:`~mandala_computer.RateLimitError` (429, ``retry_after`` 5 s)
         and nothing is staged: wait, read :meth:`file_upload`, then resend from
-        its offset. :meth:`upload_file` does this itself.
+        its offset. A 503 with no ``reason`` (the host's upload buffers are all
+        in use by other uploads just then) or ``reason`` ``contention`` (its
+        guest-agent reply pool is full; ``retry_after`` 1 s) is answered before
+        anything is staged too, and has the same remedy after a short pause.
+        :meth:`upload_file` does this itself.
         """
         params = _api.file_chunk_params(path, upload_id, offset, size, data, overwrite, no_wake)
         try:
@@ -5703,11 +5726,14 @@ class Computer(ComputerFields):
 
         Supply an existing upload_id to resume; a missing receipt stays a 404.
         A chunk refused with 429 because other chunks for this computer or
-        account are in flight is waited out (``Retry-After``, at most 30 s),
-        then the upload reads status and resends from the staged offset. A
-        status read refused while that chunk is still in flight (429, or 409
-        ``contention``) is waited out the same way. After 12 such waits in a
-        row the last refusal is raised.
+        account are in flight, or with 503 because the host's upload buffers
+        are all in use by other uploads or its guest-agent reply pool is full
+        (no ``reason``, or ``contention``; never ``draining``), is waited out
+        (``Retry-After``, else 5 s, at most 30 s), then the upload reads status
+        and resends from the staged offset. A status read refused while that
+        chunk is still in flight (429, 409 ``contention`` or such a 503) is
+        waited out the same way. After 12 such waits in a row the last refusal
+        is raised.
         Typed API and validation errors keep their classes; other interruptions
         use UploadInterruptedError. Errors carry upload_id for status/cleanup.
         On success call cancel_file_upload to remove the receipt.
@@ -5742,9 +5768,11 @@ class Computer(ComputerFields):
                         overwrite=overwrite,
                         no_wake=no_wake,
                     )
-                except RateLimitError as busy:
-                    # Another chunk for this computer or account is in flight;
-                    # nothing was staged. Wait, read status, resend from there.
+                except APIError as busy:
+                    # Another chunk for this computer or account is in flight
+                    # (429), or the host's upload buffers or guest-agent reply
+                    # pool are full (503); nothing was staged. Wait, read
+                    # status, resend from there. Anything else answers None.
                     delay = chunk_busy_wait(busy, waits)
                     if delay is None:
                         raise

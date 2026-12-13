@@ -121,7 +121,6 @@ from ._exceptions import (
     ConnectionError,
     MandalaError,
     RangeNotSatisfiableError,
-    RateLimitError,
     TimeoutError,
     _is_transient_for_poll,
     _mark_clipboard_write_busy,
@@ -2637,7 +2636,11 @@ class AsyncComputer(ComputerFields):
         buffer is free), the chunk is refused with
         :class:`~mandala_computer.RateLimitError` (429, ``retry_after`` 5 s)
         and nothing is staged: wait, read :meth:`file_upload`, then resend from
-        its offset. :meth:`upload_file` does this itself.
+        its offset. A 503 with no ``reason`` (the host's upload buffers are all
+        in use by other uploads just then) or ``reason`` ``contention`` (its
+        guest-agent reply pool is full; ``retry_after`` 1 s) is answered before
+        anything is staged too, and has the same remedy after a short pause.
+        :meth:`upload_file` does this itself.
         """
         params = _api.file_chunk_params(path, upload_id, offset, size, data, overwrite, no_wake)
         try:
@@ -2702,11 +2705,14 @@ class AsyncComputer(ComputerFields):
 
         Supply an existing upload_id to resume; a missing receipt stays a 404.
         A chunk refused with 429 because other chunks for this computer or
-        account are in flight is waited out (``Retry-After``, at most 30 s),
-        then the upload reads status and resends from the staged offset. A
-        status read refused while that chunk is still in flight (429, or 409
-        ``contention``) is waited out the same way. After 12 such waits in a
-        row the last refusal is raised.
+        account are in flight, or with 503 because the host's upload buffers
+        are all in use by other uploads or its guest-agent reply pool is full
+        (no ``reason``, or ``contention``; never ``draining``), is waited out
+        (``Retry-After``, else 5 s, at most 30 s), then the upload reads status
+        and resends from the staged offset. A status read refused while that
+        chunk is still in flight (429, 409 ``contention`` or such a 503) is
+        waited out the same way. After 12 such waits in a row the last refusal
+        is raised.
         Typed API and validation errors keep their classes; other interruptions
         use UploadInterruptedError. The raised exception is tagged with upload_id;
         asyncio can replace cancellation exceptions across task boundaries,
@@ -2744,9 +2750,11 @@ class AsyncComputer(ComputerFields):
                         overwrite=overwrite,
                         no_wake=no_wake,
                     )
-                except RateLimitError as busy:
-                    # Another chunk for this computer or account is in flight;
-                    # nothing was staged. Wait, read status, resend from there.
+                except APIError as busy:
+                    # Another chunk for this computer or account is in flight
+                    # (429), or the host's upload buffers or guest-agent reply
+                    # pool are full (503); nothing was staged. Wait, read
+                    # status, resend from there. Anything else answers None.
                     delay = chunk_busy_wait(busy, waits)
                     if delay is None:
                         raise

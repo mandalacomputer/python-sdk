@@ -9,6 +9,28 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+### Added
+
+- `Computer.out_of_memory` (and on `AsyncComputer`): an `OutOfMemory` with
+  `reason` (`memory_limit` or `host_memory`, an open set) and `at`, set only on
+  a `stopped` computer whose last run its host ended for want of memory. Its
+  disk is intact, what was only in memory is lost, and it can be started again
+  at once. `None` otherwise and on a platform that predates the field.
+- `AuditLogExport.filename`: the name the platform gave the export in its
+  `Content-Disposition` header (`audit-log.csv` or `audit-log.jsonl`), or
+  `None`, as the TypeScript SDK already reads it.
+
+### Changed
+
+- **`upload_file()` waits out a busy `503` instead of failing.** A chunk or
+  status read refused with `503` and no `reason` (the host's upload buffers
+  are all in use by other uploads) or `reason` `"contention"` (its guest-agent
+  reply pool is full) was answered before anything was staged, and is now
+  waited out like a `429`: `Retry-After` (else 5 s, at most 30 s), then read
+  status and resend from the reported offset, within the same budget of 12
+  waits in a row. A `503` with `reason` `"draining"` or a `suspend_outcome`
+  still ends the upload at once. Sync and async.
+
 ## [0.34.0] - 2026-12-12
 
 ### Added
