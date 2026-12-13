@@ -9,7 +9,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import IO, Any
 
-from ._exceptions import APIError, MandalaError, RateLimitError
+from ._exceptions import APIError, MandalaError, NotFoundError, RateLimitError
 
 CHUNK_BUSY_WAITS = 12
 """How many busy refusals in a row (chunk 429s and busy 503s, and busy status reads)
@@ -60,11 +60,16 @@ class UploadInterruptedError(MandalaError):
 
 
 def busy_unavailable(error: APIError) -> bool:
-    """Whether a 503 is one an upload waits out: answered before anything was
-    staged, because the host's upload buffers were all in use by other uploads
-    or its guest-agent reply pool had no room (``reason`` ``"contention"``).
+    """Whether a 503 is one an upload waits out: the host's upload buffers
+    were all in use by other uploads, or its guest-agent reply pool had no
+    room (``reason`` ``"contention"``), both answered before anything was
+    staged.
 
-    Such a refusal carries no ``reason`` or ``"contention"``. A ``"draining"``
+    Such a refusal carries no ``reason`` or ``"contention"``. A 503 with no
+    ``reason`` can also be a lost answer: the platform stopped waiting for
+    the host after the chunk was sent, and it may have been staged (even
+    published). The two cannot be told apart, so the upload always reads
+    status after the wait and resends from what it reports. A ``"draining"``
     one, or one that says it touched a suspend (``suspend_outcome``), is not
     this, and is raised as is.
     """
@@ -79,9 +84,11 @@ def chunk_busy_wait(error: APIError, waits: int) -> float | None:
     The platform refuses a chunk with 429 while another chunk for the same
     computer, or too many for the account, are still in flight, and with 503
     while the host's upload buffers or guest-agent reply pool are full (see
-    :func:`busy_unavailable`). Nothing was staged, so the remedy is to wait
-    ``Retry-After``, read status and resend. Every other error, and any once
-    ``waits`` are spent, answers None.
+    :func:`busy_unavailable`). A 429 staged nothing; such a 503 may also be
+    a lost answer for a chunk that was staged. The remedy is to wait
+    ``Retry-After``, read status and resend from the offset it reports (see
+    :func:`reconcile_after_wait`). Every other error, and any once ``waits``
+    are spent, answers None.
     """
     if not isinstance(error, RateLimitError) and not busy_unavailable(error):
         return None
@@ -107,6 +114,27 @@ def status_busy_wait(error: APIError, waits: int) -> float | None:
     if error.status == 409 and error.reason == "contention" and waits < CHUNK_BUSY_WAITS:
         return CHUNK_BUSY_DEFAULT_WAIT
     return None
+
+
+def reconcile_after_wait(error: APIError, progress: FileUpload | None) -> bool:
+    """Whether a waited-out chunk refusal needs a status read before resending.
+
+    Always once a receipt is known (``progress``). Before one, a 429 staged
+    nothing and the first chunk is resent as is; a busy 503 may be a lost
+    answer for a chunk that landed, so it is read too (see
+    :func:`missing_first_receipt`).
+    """
+    return progress is not None or not isinstance(error, RateLimitError)
+
+
+def missing_first_receipt(error: APIError, progress: FileUpload | None) -> bool:
+    """Whether a status read's 404 means only that the first chunk never landed.
+
+    True only while no receipt has been seen (``progress`` is None): the
+    upload then resends from offset 0. Once one has, a 404 means the receipt
+    was removed and is raised.
+    """
+    return progress is None and isinstance(error, NotFoundError)
 
 
 def resumed_offset(progress: FileUpload, size: int) -> int:

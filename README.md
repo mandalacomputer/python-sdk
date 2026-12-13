@@ -5881,7 +5881,7 @@ An explicit `upload_id` resumes an existing receipt; 404 stays a refusal, never 
 
 Linux computers with Python 3 support files up to 2 GiB using `upload_file`. It reads a seekable binary source in 4 MiB chunks. The sync and async clients have the same methods; async file reads run in a worker thread. Cancellation waits for an active source read to finish before returning, so the source can safely be closed or reused. Keep the source unchanged.
 
-A chunk refused before anything was staged is waited out and resent from the status the server reports: a `429` while another chunk for this computer or account is in flight, and a `503` with no `reason` (the host's upload buffers are all in use by other uploads) or `reason` `"contention"` (its guest-agent reply pool is full). Each wait honours `Retry-After` (else 5 s, at most 30 s); after 12 in a row the last refusal is raised. A `503` with `reason` `"draining"`, or any other refusal, ends the upload at once.
+A busy chunk refusal is waited out and resent from the status the server reports: a `429` while another chunk for this computer or account is in flight, and a `503` with no `reason` (the host's upload buffers are all in use by other uploads) or `reason` `"contention"` (its guest-agent reply pool is full). A `503` with no `reason` can also be a lost answer for a chunk that was staged, so the status is read even after the first chunk: a `404` there resends from offset 0, and an upload that already published returns its receipt. Each wait honours `Retry-After` (else 5 s, at most 30 s); after 12 in a row the last refusal is raised. A `503` with `reason` `"draining"`, or any other refusal, ends the upload at once.
 
 ```python
 with open("dataset.bin", "rb") as source:

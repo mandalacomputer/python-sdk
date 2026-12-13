@@ -25,10 +25,12 @@ This is the summary you read to decide whether to upgrade.
 - **`upload_file()` waits out a busy `503` instead of failing.** A chunk or
   status read refused with `503` and no `reason` (the host's upload buffers
   are all in use by other uploads) or `reason` `"contention"` (its guest-agent
-  reply pool is full) was answered before anything was staged, and is now
-  waited out like a `429`: `Retry-After` (else 5 s, at most 30 s), then read
-  status and resend from the reported offset, within the same budget of 12
-  waits in a row. A `503` with `reason` `"draining"` or a `suspend_outcome`
+  reply pool is full) is now waited out like a `429`: `Retry-After` (else
+  5 s, at most 30 s), then read status and resend from the reported offset,
+  within the same budget of 12 waits in a row. A `503` with no `reason` can
+  also be a lost answer for a chunk that was staged, so the status is read
+  even after the first chunk: a `404` resends from offset 0, and an upload
+  that already published returns its receipt instead of a `409`. A `503` with `reason` `"draining"` or a `suspend_outcome`
   still ends the upload at once. Sync and async.
 
 ## [0.34.0] - 2026-12-12
