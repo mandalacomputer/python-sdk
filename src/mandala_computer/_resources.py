@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import builtins
 import math
+import re
 import time
 import warnings
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -11,6 +12,7 @@ from contextlib import closing, contextmanager
 from datetime import date, datetime
 from enum import Enum, auto
 from typing import Any, Literal
+from urllib.parse import unquote
 
 from . import _api
 from ._agent import AgentMessage, AgentProvider
@@ -2004,6 +2006,29 @@ def _audit_window(since: object, until: object, from_: object, to: object) -> tu
     return (since if since is not None else from_), (until if until is not None else to)
 
 
+def _filename_from(disposition: str | None) -> str | None:
+    """The filename a Content-Disposition header names, if it names one.
+
+    ``filename*=UTF-8''...`` first, percent-decoded; one that does not decode
+    is kept as sent rather than failing an export whose body arrived intact.
+    Then the quoted form up to its closing quote (a semicolon is legal inside
+    it; an empty name is no name), then a bare or unterminated one.
+    """
+    if not disposition:
+        return None
+    star = re.search(r"filename\*=UTF-8''([^;]+)", disposition, re.IGNORECASE)
+    if star:
+        try:
+            return unquote(star.group(1), errors="strict")
+        except UnicodeDecodeError:
+            return star.group(1)
+    quoted = re.search(r'filename="([^"]*)"', disposition, re.IGNORECASE)
+    if quoted:
+        return quoted.group(1) or None
+    plain = re.search(r'filename="?([^";\s]+)', disposition, re.IGNORECASE)
+    return plain.group(1) if plain else None
+
+
 def _audit_export(fmt: str, content: bytes, headers: Mapping[str, str]) -> AuditLogExport:
     """An export's body and the two headers that say where it stands.
 
@@ -2032,6 +2057,7 @@ def _audit_export(fmt: str, content: bytes, headers: Mapping[str, str]) -> Audit
         content_type=content_type,
         next_cursor=nxt or None,
         complete=(headers.get("x-audit-complete") or "").strip().lower() == "true",
+        filename=_filename_from(headers.get("content-disposition")),
     )
 
 

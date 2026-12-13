@@ -94,6 +94,7 @@ __all__ = [
     "Operation",
     "OperationError",
     "OperationPage",
+    "OutOfMemory",
     "PageContext",
     "PageElement",
     "PublicUrl",
@@ -4571,6 +4572,26 @@ class HostPaused:
 
 
 @dataclass(frozen=True)
+class OutOfMemory:
+    """Why, and when, a stopped computer's last run was ended by its host for
+    want of memory: :attr:`~mandala_computer.Computer.out_of_memory`."""
+
+    #: ``"memory_limit"`` (the emulator running it used more of its host's
+    #: memory than the computer is allowed, and the host stopped it rather than
+    #: let it take memory from other computers) or ``"host_memory"`` (the host
+    #: as a whole ran out of memory and this computer was the one stopped to
+    #: free some). Any other string is a value a newer platform added.
+    reason: str
+    #: When it was stopped, RFC 3339.
+    at: str
+    raw: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)
+
+    @classmethod
+    def from_api(cls, d: Mapping[str, Any]) -> OutOfMemory:
+        return cls(reason=_text(d.get("reason")), at=_text(d.get("at")), raw=dict(d))
+
+
+@dataclass(frozen=True)
 class EgressProxyLastError:
     """Why a running computer's proxied connections are failing:
     :attr:`~mandala_computer.Computer.egress_proxy_last_error`."""
@@ -6628,6 +6649,9 @@ class AuditLogExport:
     #: ``False`` when the platform knows entries are missing in the window, or
     #: did not say. Read the gaps from ``list()`` with the same filters.
     complete: bool
+    #: From Content-Disposition, when the platform named the file
+    #: (``audit-log.csv`` or ``audit-log.jsonl``); ``None`` when it did not.
+    filename: str | None = None
 
     @property
     def text(self) -> str:

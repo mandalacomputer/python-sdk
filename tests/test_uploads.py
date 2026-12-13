@@ -473,3 +473,273 @@ async def test_missing_receipt_during_busy_recovery_is_raised_at_once(asynchrono
     assert isinstance(error.value.upload_id, str)
     assert status.call_count == 1
     assert len(sleeps) == 1
+
+
+def unavailable(reason=None, retry_after=None, **extra):
+    body = {"error": "the host's upload buffers are all in use", **extra}
+    if reason is not None:
+        body["reason"] = reason
+    headers = {} if retry_after is None else {"Retry-After": retry_after}
+    return httpx.Response(503, headers=headers, json=body)
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize(
+    "refusal,delay",
+    [
+        (lambda: unavailable(), 5.0),  # upload buffers busy: no reason, no Retry-After
+        (lambda: unavailable("contention", "1"), 1.0),  # guest-agent reply pool full
+    ],
+)
+@respx.mock
+async def test_busy_503_chunk_is_waited_out_then_resumed_from_status(
+    asynchronous, refusal, delay, monkeypatch
+):
+    import mandala_computer._async_computer as async_module
+    import mandala_computer._computer as sync_module
+
+    sleeps = []
+
+    async def fake_async_sleep(delay):
+        sleeps.append(delay)
+
+    if asynchronous:
+        monkeypatch.setattr(async_module.asyncio, "sleep", fake_async_sleep)
+    else:
+        monkeypatch.setattr(sync_module.time, "sleep", sleeps.append)
+    size = 6 * 1024 * 1024
+    staged = 0
+    answers = []
+
+    def put(request):
+        nonlocal staged
+        if staged and len(answers) == 1:
+            answers.append(503)
+            return refusal()
+        assert int(request.url.params["offset"]) == staged
+        staged += len(request.content)
+        answers.append(200)
+        return httpx.Response(200, json=echo(request, staged, size))
+
+    status = respx.get(ROUTE).mock(
+        side_effect=lambda request: httpx.Response(200, json=echo(request, staged, size))
+    )
+    respx.put(ROUTE).mock(side_effect=put)
+    async with computer(asynchronous) as c:
+        done = await result(c.upload_file(PATH, io.BytesIO(b"x" * size), size=size))
+    assert done.complete and done.offset == size
+    assert answers == [200, 503, 200]
+    assert status.call_count == 1
+    assert sleeps == [delay]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        lambda: unavailable("draining", "1"),
+        lambda: unavailable(suspend_outcome="not_started"),
+        lambda: unavailable("unavailable"),
+    ],
+)
+@respx.mock
+async def test_other_503s_on_a_chunk_end_the_upload_at_once(asynchronous, refusal, monkeypatch):
+    import mandala_computer._async_computer as async_module
+    import mandala_computer._computer as sync_module
+    from mandala_computer import UnavailableError
+
+    sleeps = []
+
+    async def fake_async_sleep(delay):
+        sleeps.append(delay)
+
+    monkeypatch.setattr(async_module.asyncio, "sleep", fake_async_sleep)
+    monkeypatch.setattr(sync_module.time, "sleep", sleeps.append)
+    chunks = respx.put(ROUTE).mock(side_effect=lambda request: refusal())
+    async with computer(asynchronous) as c:
+        with pytest.raises(UnavailableError) as error:
+            await result(c.upload_file(PATH, io.BytesIO(b"abc"), size=3))
+    assert chunks.call_count == 1 and sleeps == []
+    assert isinstance(error.value.upload_id, str)
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@respx.mock
+async def test_busy_503_status_read_is_waited_out(asynchronous, monkeypatch):
+    import mandala_computer._async_computer as async_module
+    import mandala_computer._computer as sync_module
+
+    sleeps = []
+
+    async def fake_async_sleep(delay):
+        sleeps.append(delay)
+
+    if asynchronous:
+        monkeypatch.setattr(async_module.asyncio, "sleep", fake_async_sleep)
+    else:
+        monkeypatch.setattr(sync_module.time, "sleep", sleeps.append)
+    size = 6 * 1024 * 1024
+    staged = 0
+    puts = []
+
+    def put(request):
+        nonlocal staged
+        if staged and len(puts) == 1:
+            puts.append(429)
+            return busy("2")
+        staged += len(request.content)
+        puts.append(200)
+        return httpx.Response(200, json=echo(request, staged, size))
+
+    reads = []
+
+    def get(request):
+        reads.append(len(reads))
+        if len(reads) == 1:
+            return unavailable("contention", "1")
+        return httpx.Response(200, json=echo(request, staged, size))
+
+    respx.get(ROUTE).mock(side_effect=get)
+    respx.put(ROUTE).mock(side_effect=put)
+    async with computer(asynchronous) as c:
+        done = await result(c.upload_file(PATH, io.BytesIO(b"x" * size), size=size))
+    assert done.complete and done.offset == size
+    assert puts == [200, 429, 200]
+    assert len(reads) == 2
+    assert sleeps == [2.0, 1.0]
+
+
+def lost_answer():
+    return httpx.Response(
+        503,
+        json={
+            "error": "The host did not answer in time. The request may still have been carried out"
+        },
+    )
+
+
+def quiet_sleeps(asynchronous, monkeypatch):
+    import mandala_computer._async_computer as async_module
+    import mandala_computer._computer as sync_module
+
+    sleeps = []
+
+    async def fake_async_sleep(delay):
+        sleeps.append(delay)
+
+    monkeypatch.setattr(async_module.asyncio, "sleep", fake_async_sleep)
+    monkeypatch.setattr(sync_module.time, "sleep", sleeps.append)
+    return sleeps
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@respx.mock
+async def test_lost_answer_on_a_published_first_chunk_returns_the_receipt(
+    asynchronous, monkeypatch
+):
+    sleeps = quiet_sleeps(asynchronous, monkeypatch)
+    staged = None
+    calls = []
+
+    def put(request):
+        nonlocal staged
+        offset = int(request.url.params["offset"])
+        calls.append(offset)
+        if staged is not None:
+            # The host refuses a chunk whose offset is behind the staged one.
+            return httpx.Response(409, json={"error": "upload offset or metadata conflicts"})
+        staged = echo(request, 3, 3)
+        return lost_answer()
+
+    status = respx.get(ROUTE).mock(
+        side_effect=lambda request: (
+            httpx.Response(200, json=staged)
+            if staged
+            else httpx.Response(404, json={"error": "missing"})
+        )
+    )
+    respx.put(ROUTE).mock(side_effect=put)
+    async with computer(asynchronous) as c:
+        done = await result(c.upload_file(PATH, io.BytesIO(b"abc"), size=3))
+    assert done.complete and done.offset == 3
+    assert calls == [0]
+    assert status.call_count == 1
+    assert sleeps == [5.0]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@respx.mock
+async def test_lost_answer_on_a_staged_first_chunk_resumes_from_status(asynchronous, monkeypatch):
+    sleeps = quiet_sleeps(asynchronous, monkeypatch)
+    size = 6 * 1024 * 1024
+    staged = 0
+    calls = []
+
+    def put(request):
+        nonlocal staged
+        offset = int(request.url.params["offset"])
+        calls.append(offset)
+        if offset != staged:
+            return httpx.Response(409, json={"error": "upload offset or metadata conflicts"})
+        staged += len(request.content)
+        if len(calls) == 1:
+            return lost_answer()
+        return httpx.Response(200, json=echo(request, staged, size))
+
+    status = respx.get(ROUTE).mock(
+        side_effect=lambda request: httpx.Response(200, json=echo(request, staged, size))
+    )
+    respx.put(ROUTE).mock(side_effect=put)
+    async with computer(asynchronous) as c:
+        done = await result(c.upload_file(PATH, io.BytesIO(b"x" * size), size=size))
+    assert done.complete and done.offset == size
+    assert calls == [0, 4 * 1024 * 1024]
+    assert status.call_count == 1
+    assert sleeps == [5.0]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@respx.mock
+async def test_busy_503_on_the_first_chunk_with_no_receipt_resends_from_zero(
+    asynchronous, monkeypatch
+):
+    sleeps = quiet_sleeps(asynchronous, monkeypatch)
+    calls = []
+
+    def put(request):
+        calls.append(int(request.url.params["offset"]))
+        if len(calls) == 1:
+            return unavailable()
+        return httpx.Response(200, json=echo(request, 3, 3))
+
+    status = respx.get(ROUTE).mock(httpx.Response(404, json={"error": "missing"}))
+    respx.put(ROUTE).mock(side_effect=put)
+    async with computer(asynchronous) as c:
+        done = await result(c.upload_file(PATH, io.BytesIO(b"abc"), size=3))
+    assert done.complete
+    assert calls == [0, 0]
+    assert status.call_count == 1
+    assert sleeps == [5.0]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@respx.mock
+async def test_missing_receipt_after_a_busy_503_on_a_resumed_upload_is_raised(
+    asynchronous, monkeypatch
+):
+    quiet_sleeps(asynchronous, monkeypatch)
+    reads = []
+
+    def get(request):
+        reads.append(1)
+        if len(reads) == 1:
+            return httpx.Response(200, json=receipt(0, 3))
+        return httpx.Response(404, json={"error": "missing"})
+
+    respx.get(ROUTE).mock(side_effect=get)
+    chunks = respx.put(ROUTE).mock(return_value=unavailable())
+    async with computer(asynchronous) as c:
+        with pytest.raises(NotFoundError) as error:
+            await result(c.upload_file(PATH, io.BytesIO(b"abc"), size=3, upload_id=UPLOAD))
+    assert error.value.upload_id == UPLOAD
+    assert chunks.call_count == 1 and len(reads) == 2
