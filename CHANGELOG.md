@@ -9,6 +9,8 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-13
+
 ### Added
 
 - `Computer.out_of_memory` (and on `AsyncComputer`): an `OutOfMemory` with
@@ -2461,7 +2463,8 @@ No effect on the published surface, listed because it is most of the window.
 - Surface inventory parsing hardened in the same direction, before the scanner
   was retired.
 
-[Unreleased]: https://github.com/mandalacomputer/python-sdk/compare/v0.34.0...HEAD
+[Unreleased]: https://github.com/mandalacomputer/python-sdk/compare/v0.35.0...HEAD
+[0.35.0]: https://github.com/mandalacomputer/python-sdk/compare/v0.34.0...v0.35.0
 [0.34.0]: https://github.com/mandalacomputer/python-sdk/compare/v0.33.0...v0.34.0
 [0.33.0]: https://github.com/mandalacomputer/python-sdk/compare/v0.32.0...v0.33.0
 [0.32.0]: https://github.com/mandalacomputer/python-sdk/compare/v0.31.0...v0.32.0
