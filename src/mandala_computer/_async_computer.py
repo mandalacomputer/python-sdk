@@ -926,10 +926,14 @@ class AsyncComputer(ComputerFields):
         ``label`` the platform picks one like ``brave-otter-3f2a``. ``access``
         is ``"public"`` (anyone with the link) or ``"private"``. Omitted access
         defaults to public on paid plans and private on trials; trials cannot
-        request public access. Private URLs accept an account API key (a
-        workspace-scoped key must match this computer's workspace), or a browser
-        signed in to the URL through the dashboard's Open button. The API key
-        never reaches the app.
+        request public access. Private URLs accept an account API key that
+        does not expire (a workspace-scoped key only on that workspace's
+        computers, a key limited to computers only on those; a key with an
+        expiry or a guest token gets 401), or a browser signed in to the URL
+        through the dashboard's Open button. The API key never reaches the app.
+        Creating or changing a URL with a key that expires is refused with
+        :class:`~mandala_computer.PermissionDeniedError` (403), since the URL
+        would outlive the key.
 
         A port outside 1 to 65535, port 22, an empty label or another access
         raises :class:`ValueError` before any request. The platform's refusals
@@ -3120,8 +3124,10 @@ class AsyncComputer(ComputerFields):
         :class:`~mandala_computer.ConflictError` for a capture already running or
         a disk still being copied,
         :class:`~mandala_computer.PlanLimitError` for an allowance that will not
-        stretch, 400 for a memory snapshot of a computer that is not running. A
-        202 means the capture started.
+        stretch, and :class:`~mandala_computer.ConflictError` with reason
+        ``"unavailable"`` (409) for a memory snapshot of a computer that is not
+        running, which is final: start the computer and ask again. A 202 means
+        the capture started.
 
         And a 503, :class:`~mandala_computer.UnavailableError`, from admission.
         Manual captures on one account are admitted one at a time, so a capture

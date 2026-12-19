@@ -745,7 +745,10 @@ class AsyncSnapshots:
 
         CAPTURES IN FLIGHT ARE LISTED TOO, and they are not snapshots yet: a
         row in state ``capturing`` is a placeholder that restore, clone and
-        delete all 404 on. Its id is nonetheless the id the snapshot will keep,
+        delete all 404 on. On a macOS computer they answer a 409
+        ConflictError instead, with reason ``contention`` (``capturing`` on a
+        delete, ``not_ready`` on a restore or clone), until the capture lands.
+        Its id is nonetheless the id the snapshot will keep,
         which is what makes this listing the thing to poll after
         :meth:`AsyncComputer.snapshot` — see :attr:`Snapshot.is_capturing`.
         Check ``state`` on every row rather than on the newest one: this is one
@@ -774,7 +777,9 @@ class AsyncSnapshots:
         """Roll a computer back to a snapshot, replacing its current disk.
 
         The async twin of :meth:`~mandala_computer.Snapshots.restore`, with the
-        same rules: done when this returns with the default ``wait=True`` (an
+        same rules: done when this returns with the default ``wait=True`` (on
+        a macOS computer, once its boot has started, not finished: poll its
+        status while ``starting``, about five minutes; an
         accepted ``202`` is waited on with :meth:`AsyncOperations.wait`,
         raising :class:`~mandala_computer.OperationFailedError` if the restore
         failed), and a ``200`` returned at once. ``wait=False`` returns the

@@ -971,7 +971,10 @@ class Snapshots:
 
         CAPTURES IN FLIGHT ARE LISTED TOO, and they are not snapshots yet: a
         row in state ``capturing`` is a placeholder that restore, clone and
-        delete all 404 on. Its id is nonetheless the id the snapshot will keep,
+        delete all 404 on. On a macOS computer they answer a 409
+        ConflictError instead, with reason ``contention`` (``capturing`` on a
+        delete, ``not_ready`` on a restore or clone), until the capture lands.
+        Its id is nonetheless the id the snapshot will keep,
         which is what makes this listing the thing to poll after
         :meth:`Computer.snapshot` — see :attr:`Snapshot.is_capturing`. Check
         ``state`` on every row rather than on the newest one: this is one answer
@@ -999,7 +1002,8 @@ class Snapshots:
     ) -> LifecycleAck:
         """Roll a computer back to a snapshot, replacing its current disk.
 
-        DONE WHEN THIS RETURNS, with the default ``wait=True``. The request
+        DONE WHEN THIS RETURNS, with the default ``wait=True``, EXCEPT ON A
+        macOS COMPUTER (see below). The request
         asks the platform to answer as soon as the restore is accepted
         (``Prefer: respond-async``, OPL-6761), since a restore of a large
         snapshot or a long chain can run for tens of minutes, longer than one
@@ -1016,8 +1020,19 @@ class Snapshots:
         the seconds between reads (default :data:`OPERATION_WAIT_POLL`).
 
         A platform that cannot answer early, or that predates the early answer,
-        answers ``200`` with the restore already finished; this returns at
-        once, polling nothing, exactly as before.
+        answers ``200`` with the restore already finished (on Linux and
+        Windows); this returns at once, polling nothing, exactly as before.
+
+        On a macOS computer the platform answers ``200`` once the restored disk
+        is in place and its boot has been started, not finished. The computer
+        still reads ``starting`` and the boot can still fail. Before relying on
+        it, poll the computer while its status is ``starting``, allowing about
+        five minutes, for example
+        ``client.computers.get(id).wait_until_running(timeout=300)``.
+        ``stopped``, ``suspended`` or ``error`` means the boot failed. Because
+        a boot that failed and could not be powered off can still read
+        ``running``, confirm with a short ``exec``. The restore's operation
+        reading ``succeeded`` does not prove the Mac is ready either.
 
         ``wait=False`` returns the platform's answer as soon as it lands. Its
         :attr:`~mandala_computer.LifecycleAck.accepted` is ``True`` when the
@@ -1642,9 +1657,13 @@ class Builds:
 
         A build lives on the hypervisor that ran it, so this is a fan-out — and
         like every other fan-out on this surface it FAILS CLOSED. A response
-        carrying ``X-GC-Incomplete`` becomes a 503, so a hypervisor being away
-        arrives as an :class:`~mandala_computer.UnavailableError` rather than as
-        a short list.
+        carrying ``X-GC-Incomplete`` becomes a 503, so a hypervisor that may
+        hold one of this account's builds being away (or one that answers with
+        rows that cannot be read) arrives as an
+        :class:`~mandala_computer.UnavailableError` rather than as a short list.
+        For an account created after 2026-11-12, an unreachable hypervisor that
+        was never sent one of its builds does not fail the listing; for an older
+        account, any hypervisor being away does.
 
         ``allow_partial`` is the way through, and it is
         :meth:`Computers.list`'s with one difference that matters. The platform
@@ -1654,11 +1673,11 @@ class Builds:
         available than a computer listing for no reason anybody decided.
 
         The difference is what a short answer LOOKS like. A short build listing
-        appends nothing at all, because the platform keeps no record of which
-        hypervisor ran which build: the missing builds are simply absent,
-        ``incomplete`` is ``0`` rather than a count, and the
-        :class:`~mandala_computer.Listing` saying ``is_complete`` is false is the
-        only evidence there is.
+        appends nothing at all. The platform knows which hypervisors may hold
+        this account's builds, but not which builds each one still holds, so the
+        missing builds are simply absent and ``incomplete`` is ``0`` rather than
+        a count. The :class:`~mandala_computer.Listing` saying ``is_complete``
+        is false is the only evidence there is.
 
         A short computer listing can include marked rows, and a short snapshot
         listing can for an account-wide key; a build listing never has any.
@@ -3032,7 +3051,11 @@ class ApiKeys:
         ``datetime`` or an RFC 3339 string with a time zone, in the future and
         at most 366 days ahead. ``expires_in_hours`` says the same as hours from
         now (more than 0, at most 8784); send one or the other, not both.
-        Omitted, the key does not expire. An expired key is refused with an
+        Omitted, the key does not expire, unless the calling API key itself
+        expires: then the new key gets the calling key's expiry, as the
+        answer's ``expires_at`` shows. An expiry later than the calling key's
+        own is refused with a :class:`~mandala_computer.PermissionDeniedError`
+        (403) and nothing is minted. An expired key is refused with an
         :class:`~mandala_computer.AuthenticationError` (401, ``API key
         expired``).
 

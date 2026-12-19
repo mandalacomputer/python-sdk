@@ -933,8 +933,9 @@ def _fleet_partly_down(rows: list[dict[str, str]] | None = None) -> respx.Route:
     unless the request opted in.
 
     ``rows`` is what short LOOKS like for builds — fewer rows and nothing
-    marking what is gone. The platform keeps no record of which hypervisor ran
-    which build, so there is nothing to append and the count is always 0.
+    marking what is gone. The platform knows which hypervisors may hold the
+    account's builds but not which builds each still holds, so there is nothing
+    to append and the count is always 0.
     Computers and snapshots do append one flagged row per thing they could not
     reach, for an account-wide key; a workspace-scoped one gets none either.
     """
