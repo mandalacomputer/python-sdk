@@ -78,7 +78,7 @@ from ._exceptions import (
     RateLimitError,
     TimeoutError,
     _is_transient_for_poll,
-    _mark_clipboard_write_busy,
+    _mark_busy_resendable,
     _UploadTooLargeError,
     top_up_link,
 )
@@ -660,6 +660,40 @@ def _no_wake_refusal(err: ConflictError) -> ConflictError:
     )
     refusal.reason = reason or None
     return refusal
+
+
+def _chunk_refusal(err: ConflictError, *, no_wake: bool) -> ConflictError:
+    """A resumable-upload chunk's 409, as what it says.
+
+    ``unavailable`` under ``no_wake`` is the computer not running. ``exists``
+    arrives already as :class:`FileExistsError`. Any other word passes through.
+    A 409 with no reason is an offset or metadata conflict with what is staged
+    (typically a chunk resent after a lost answer, or one sent to an upload
+    already finished), whatever ``overwrite`` was sent, so it is not the
+    create-only refusal of a single-request write: the platform's own message
+    is kept and the remedy is to read :meth:`Computer.file_upload` and resend
+    from its offset. Only when the body gave no message at all is a neutral one
+    put in its place.
+    """
+    if no_wake and err.reason == "unavailable":
+        return _no_wake_refusal(err)
+    if err.reason is not None or isinstance(err, (FileExistsError, CreateOnlyConflictError)):
+        return err
+    message = err.body.get("error") if isinstance(err.body, Mapping) else None
+    if isinstance(message, str) and message.strip():
+        return err
+    return ConflictError(
+        "the upload chunk was refused as a conflict: its offset or metadata may disagree "
+        "with what is staged; read file_upload() and resend from its offset, or cancel and "
+        "use a new upload_id",
+        status=err.status,
+        body=err.body,
+        retry_after=err.retry_after,
+        request_id=err.request_id,
+        allow=err.allow,
+        www_authenticate=err.www_authenticate,
+        method=err.method,
+    )
 
 
 def _upload_refusal(err: ConflictError, *, overwrite: bool, no_wake: bool) -> ConflictError:
@@ -2757,6 +2791,11 @@ class ComputerFields:
         Also ``None`` when the platform could not reach the host holding this
         computer, since a URL built over a missing credential answers 401 forever
         rather than failing where it was built.
+
+        A viewer-role key gets the watch-only half only: ``view_url``,
+        ``view_token`` and ``embed_url`` are set, ``token``, ``url``,
+        ``terminal_url`` and ``events_url`` are empty, and ``clipboard`` is
+        ``False``.
         """
         return VncConnect.from_api(self._data.get("vnc"))
 
@@ -3476,11 +3515,23 @@ class Computer(ComputerFields):
         never the account API key. Without a policy, the legacy ten-minute
         lifetime applies. Raw connections must renew explicitly; auto_renew is
         used by the browser toolset, not this method.
+
+        A 503 (:class:`~mandala_computer.UnavailableError`) with ``reason``
+        ``contention`` was refused before anything reached the computer: no
+        connection was opened and no token issued. It clears in about a
+        second, and :func:`~mandala_computer.is_transient` answers ``True``
+        for it, so sending the same request again after ``retry_after`` is
+        safe.
         """
         path = _api.computer_action(self.id, "browser-connections")
-        data = self._t.json_object(
-            "POST", path, json={} if session_policy is None else session_policy.to_api()
-        )
+        try:
+            data = self._t.json_object(
+                "POST", path, json={} if session_policy is None else session_policy.to_api()
+            )
+        except APIError as exc:
+            # A busy 503 here opened nothing and issued no token: safe to resend.
+            _mark_busy_resendable(exc)
+            raise
         try:
             return BrowserConnection.from_api(data, self._t.base_url, path, session_policy)
         except MandalaError:
@@ -5667,7 +5718,14 @@ class Computer(ComputerFields):
         waiting for the host after the chunk was sent, which may have staged
         (or published) it, so always read :meth:`file_upload` before
         resending (a 404 there means the first chunk never landed).
-        :meth:`upload_file` does this itself.
+        A :class:`~mandala_computer.ConflictError` with ``reason``
+        ``contention`` (and ``resume_required``) means the computer was
+        suspended before the chunk began and nothing was staged: read
+        :meth:`file_upload`, which resumes it, and resend from its offset.
+        :meth:`upload_file` does all of this itself. A 409 without a reason is
+        an offset or metadata conflict with the staged upload, whatever
+        ``overwrite`` was sent: read :meth:`file_upload` and resend from its
+        offset, or cancel and start again with a new ``upload_id``.
         """
         params = _api.file_chunk_params(path, upload_id, offset, size, data, overwrite, no_wake)
         try:
@@ -5675,10 +5733,9 @@ class Computer(ComputerFields):
                 "PUT", _api.file_uploads(self.id), params=params, content=data, timeout=FILE_TIMEOUT
             )
         except ConflictError as err:
-            # A reasonless uploads 409 may be an offset conflict, not sleep.
-            refusal = _upload_refusal(
-                err, overwrite=overwrite, no_wake=no_wake and err.reason == "unavailable"
-            )
+            # A reasonless chunk 409 is an offset or metadata conflict, not a
+            # create-only refusal or sleep: see _chunk_refusal.
+            refusal = _chunk_refusal(err, no_wake=no_wake)
             if refusal is err:
                 raise
             raise refusal from None
@@ -5741,8 +5798,12 @@ class Computer(ComputerFields):
         chunk the status is read; a 404 there resends from offset 0, and a
         complete receipt is returned. A status read refused while that
         chunk is still in flight (429, 409 ``contention`` or such a 503) is
-        waited out the same way. After 12 such waits in a row the last refusal
-        is raised.
+        waited out the same way. A chunk refused with 409 ``contention``
+        because the computer was suspended as it arrived staged nothing and is
+        waited out the same way too; the status read that follows resumes the
+        computer. After 12 such waits in a row the last refusal is raised. A
+        chunk 409 with no reason (an offset or metadata conflict with what is
+        staged) is raised to the caller, not retried.
         Typed API and validation errors keep their classes; other interruptions
         use UploadInterruptedError. Errors carry upload_id for status/cleanup.
         On success call cancel_file_upload to remove the receipt.
@@ -5779,8 +5840,10 @@ class Computer(ComputerFields):
                     )
                 except APIError as busy:
                     # Another chunk for this computer or account is in flight
-                    # (429), or the host's upload buffers or guest-agent reply
-                    # pool are full (503). A 429 staged nothing; a 503 with no
+                    # (429), the host's upload buffers or guest-agent reply
+                    # pool are full (503), or the computer was suspended as the
+                    # chunk arrived (409 contention; the status read below
+                    # resumes it). A 429 and that 409 staged nothing; a 503 with no
                     # reason may also be a lost answer for a chunk that was
                     # staged. Wait, read status, resend from there. Anything
                     # else answers None.
@@ -5951,12 +6014,23 @@ class Computer(ComputerFields):
         The result is the window *as it now is* rather than an acknowledgement —
         see :class:`~mandala_computer.WindowResult`, and believe it rather than
         the request.
+
+        A 503 (:class:`~mandala_computer.UnavailableError`) with ``reason``
+        ``contention`` means the action was not sent to the computer and
+        nothing changed. It clears in about a second, and
+        :func:`~mandala_computer.is_transient` answers ``True`` for it, so
+        sending the same action again after ``retry_after`` is safe.
         """
-        data = self._t.json_object(
-            "POST",
-            _api.window(self.id, window_id),
-            json=_api.window_body(action, x=x, y=y, width=width, height=height),
-        )
+        try:
+            data = self._t.json_object(
+                "POST",
+                _api.window(self.id, window_id),
+                json=_api.window_body(action, x=x, y=y, width=width, height=height),
+            )
+        except APIError as exc:
+            # A busy 503 here was not sent to the computer: safe to resend.
+            _mark_busy_resendable(exc)
+            raise
         result = WindowResult.from_api(data)
         # A body that says the window is gone AND describes it says two things a
         # caller acts on differently, and this is the layer that has to choose
@@ -6073,7 +6147,7 @@ class Computer(ComputerFields):
                 json=_api.clipboard_body(text),
             )
         except APIError as exc:
-            _mark_clipboard_write_busy(exc)
+            _mark_busy_resendable(exc)
             raise
 
     # --- snapshots ------------------------------------------------------
@@ -7177,6 +7251,14 @@ class Computer(ComputerFields):
                 MandalaError(
                     f"{self.id} runs Windows, which has no event stream: there is nowhere in "
                     "the guest to run the watcher the guest half needs."
+                )
+            )
+        if self.os == "macos":
+            raise _settle(
+                MandalaError(
+                    f"{self.id} runs macOS, which has no event stream: a macOS computer's "
+                    "connect surface carries no events_url, and the socket is refused with "
+                    "409 unsupported_on_macos."
                 )
             )
         raise _settle(

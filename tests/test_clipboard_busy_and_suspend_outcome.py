@@ -148,12 +148,12 @@ def test_suspend_not_started_ignores_other_errors() -> None:
 
 
 def test_only_a_direct_503_is_marked() -> None:
-    from mandala_computer._exceptions import _mark_clipboard_write_busy
+    from mandala_computer._exceptions import _mark_busy_resendable
 
     redirected = mc.UnavailableError("busy", status=503, body=BUSY, method="PUT")
     redirected._redirected = True
-    _mark_clipboard_write_busy(redirected)
+    _mark_busy_resendable(redirected)
     assert mc.is_transient(redirected) is False
     gateway = mc.APIError("busy", status=502, body=BUSY, method="PUT")
-    _mark_clipboard_write_busy(gateway)
+    _mark_busy_resendable(gateway)
     assert mc.is_transient(gateway) is False

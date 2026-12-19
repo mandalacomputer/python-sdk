@@ -15,6 +15,7 @@ from mandala_computer import (
     FileExistsError,
     MandalaError,
     NotFoundError,
+    is_transient,
 )
 
 PATH = "/tmp/é & data"
@@ -99,7 +100,9 @@ async def test_ambiguous_response_never_claims_completion(asynchronous):
     "reason,kind",
     [
         ("exists", FileExistsError),
-        (None, CreateOnlyConflictError),
+        # A reasonless chunk 409 is an offset or metadata conflict with what is
+        # staged, whatever overwrite was sent: not a create-only refusal.
+        (None, ConflictError),
         ("unavailable", ComputerNotRunningError),
     ],
 )
@@ -119,6 +122,7 @@ async def test_typed_refusals_keep_upload_id(asynchronous, reason, kind):
                     no_wake=True,
                 )
             )
+        assert type(error.value) is kind
         assert error.value.upload_id == UPLOAD
 
 
@@ -743,3 +747,133 @@ async def test_missing_receipt_after_a_busy_503_on_a_resumed_upload_is_raised(
             await result(c.upload_file(PATH, io.BytesIO(b"abc"), size=3, upload_id=UPLOAD))
     assert error.value.upload_id == UPLOAD
     assert chunks.call_count == 1 and len(reads) == 2
+
+
+def suspended(reason="contention"):
+    body = {
+        "error": "The computer was suspended before this chunk could begin.",
+        "resume_required": True,
+    }
+    if reason is not None:
+        body["reason"] = reason
+    return httpx.Response(409, json=body)
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@respx.mock
+async def test_chunk_refused_by_a_suspend_resumes_from_the_reported_offset(
+    asynchronous, monkeypatch
+):
+    """A 409 contention on a chunk staged nothing: wait, read status (which
+    resumes the computer) and resend from the offset it reports."""
+    sleeps = quiet_sleeps(asynchronous, monkeypatch)
+    size = 6 * 1024 * 1024
+    chunk = 4 * 1024 * 1024
+    staged = 0
+    calls = []
+
+    def put(request):
+        nonlocal staged
+        offset = int(request.url.params["offset"])
+        calls.append(offset)
+        if offset == chunk and calls.count(chunk) == 1:
+            return suspended()
+        staged = offset + len(request.content)
+        return httpx.Response(200, json=echo(request, staged, size))
+
+    status = respx.get(ROUTE).mock(
+        side_effect=lambda request: httpx.Response(200, json=echo(request, staged, size))
+    )
+    respx.put(ROUTE).mock(side_effect=put)
+    async with computer(asynchronous) as c:
+        done = await result(
+            c.upload_file(PATH, io.BytesIO(b"x" * size), size=size, overwrite=False)
+        )
+    assert done.complete and done.offset == size
+    assert calls == [0, chunk, chunk]
+    assert status.call_count == 1
+    assert sleeps == [5.0]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@respx.mock
+async def test_first_chunk_refused_by_a_suspend_resends_from_zero(asynchronous, monkeypatch):
+    sleeps = quiet_sleeps(asynchronous, monkeypatch)
+    calls = []
+
+    def put(request):
+        calls.append(int(request.url.params["offset"]))
+        if len(calls) == 1:
+            return suspended()
+        return httpx.Response(200, json=echo(request, 3, 3))
+
+    status = respx.get(ROUTE).mock(httpx.Response(404, json={"error": "missing"}))
+    respx.put(ROUTE).mock(side_effect=put)
+    async with computer(asynchronous) as c:
+        done = await result(c.upload_file(PATH, io.BytesIO(b"abc"), size=3))
+    assert done.complete
+    assert calls == [0, 0]
+    assert status.call_count == 1
+    assert sleeps == [5.0]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@respx.mock
+async def test_reasonless_chunk_409_still_ends_the_upload(asynchronous, monkeypatch):
+    sleeps = quiet_sleeps(asynchronous, monkeypatch)
+    respx.get(ROUTE).mock(httpx.Response(200, json=receipt(0, 3)))
+    chunks = respx.put(ROUTE).mock(return_value=suspended(None))
+    async with computer(asynchronous) as c:
+        with pytest.raises(ConflictError) as error:
+            await result(c.upload_file(PATH, io.BytesIO(b"abc"), size=3, upload_id=UPLOAD))
+    assert error.value.upload_id == UPLOAD
+    assert chunks.call_count == 1
+    assert sleeps == []
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@respx.mock
+async def test_a_single_chunk_refused_by_a_suspend_is_not_retried(asynchronous):
+    chunks = respx.put(ROUTE).mock(return_value=suspended())
+    async with computer(asynchronous) as c:
+        with pytest.raises(ConflictError) as error:
+            await result(c.write_file_chunk(PATH, b"abc", upload_id=UPLOAD, offset=0, size=3))
+    assert error.value.reason == "contention"
+    assert chunks.call_count == 1
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@respx.mock
+async def test_create_only_chunk_offset_conflict_keeps_the_platform_message(asynchronous):
+    """A reasonless chunk 409 is an offset or metadata conflict, not a claim
+    about the destination, so its own text survives and it is no
+    CreateOnlyConflictError."""
+    respx.put(ROUTE).mock(
+        httpx.Response(409, json={"error": "upload offset or metadata conflicts"})
+    )
+    async with computer(asynchronous) as c:
+        with pytest.raises(ConflictError) as error:
+            await result(
+                c.write_file_chunk(
+                    PATH, b"abc", upload_id=UPLOAD, offset=0, size=3, overwrite=False
+                )
+            )
+    assert not isinstance(error.value, CreateOnlyConflictError)
+    assert "upload offset or metadata conflicts" in str(error.value)
+    assert not is_transient(error.value)
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@respx.mock
+async def test_create_only_chunk_409_with_no_readable_body_is_neutral(asynchronous):
+    respx.put(ROUTE).mock(httpx.Response(409, text="<html>proxy</html>"))
+    async with computer(asynchronous) as c:
+        with pytest.raises(ConflictError) as error:
+            await result(
+                c.write_file_chunk(
+                    PATH, b"abc", upload_id=UPLOAD, offset=0, size=3, overwrite=False
+                )
+            )
+    assert not isinstance(error.value, CreateOnlyConflictError)
+    assert "read file_upload()" in str(error.value)
+    assert not is_transient(error.value)

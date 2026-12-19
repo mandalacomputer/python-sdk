@@ -284,15 +284,17 @@ class APIError(MandalaError):
     #: carried out. :func:`is_transient` reads it for the one 503 it would
     #: otherwise call safe to send again on a change (OPL-6094).
     _redirected: bool = False
-    #: Set only by ``set_clipboard``, on a ``503`` whose body says ``reason:
-    #: "contention"`` at the top: the host's guest-agent reply pool was full, so
-    #: the write's answer could not be read. The platform documents that it
-    #: clears in about a second and that sending the same text again is safe,
-    #: so :func:`is_transient` answers ``True`` for it. A mark set by the one
-    #: route that knows it, because an error does not carry the path it
+    #: Set only by ``set_clipboard``, ``window_action`` and
+    #: ``create_browser_connection``, on a ``503`` whose body says ``reason:
+    #: "contention"`` at the top: the host's guest-agent reply pool was full.
+    #: The window action was refused before it reached the computer, no
+    #: connection was opened and no token issued, and the clipboard text is
+    #: safe to send again. The platform documents that it clears in about a
+    #: second, so :func:`is_transient` answers ``True`` for it. A mark set by
+    #: the routes that know it, because an error does not carry the path it
     #: answered, and the same 503 on other routes (a synchronous exec) is not
     #: safe to send again.
-    _clipboard_write_busy: bool = False
+    _busy_resendable: bool = False
     #: ``"unavailable"`` on an exec that asked for ``retain_output`` and failed
     #: with no retained result published. ``None`` on every other error.
     retained_output: str | None = None
@@ -896,6 +898,13 @@ class RateLimitError(APIError):
     steps, where repeating the request repeats those steps too;
     :func:`is_transient` answers ``False`` for that one.
 
+    A 429 the platform's edge answers itself, before the request reaches the
+    API (too many requests or connections from one address or, from inside a
+    computer, from all the computers on its host together), carries no
+    ``Retry-After``, no budget headers and no JSON body, so :attr:`retry_after`
+    is ``None``. Nothing was done and resending is safe, but back off on your
+    own, doubling the wait between retries.
+
     The platform's budget headers ride on it too: :attr:`limit`,
     :attr:`remaining` and :attr:`reset` are ``RateLimit-Limit``,
     ``RateLimit-Remaining`` and ``RateLimit-Reset``. The platform sends the same
@@ -943,7 +952,8 @@ class RateLimitError(APIError):
         #: run with, streaming or not (the platform prefixes its message
         #: ``model API: ``): that limit is the model provider's, on the account
         #: behind ``model_key``, and the Mandala budget these headers describe
-        #: did not refuse the call.
+        #: did not refuse the call. ``None`` too on every 429 the platform's edge
+        #: answers itself.
         self.limit = limit
         #: What was left of that budget, from ``RateLimit-Remaining``; ``None``
         #: as for :attr:`limit`.
@@ -953,12 +963,17 @@ class RateLimitError(APIError):
         self.reset = reset
         #: Seconds to wait before retrying, from ``Retry-After``.
         #:
-        #: ``None`` where there was no usable header, which on an ordinary
-        #: response should not happen — every 429 on this surface carries one.
-        #: The exception is a 429 the agent loop reported from inside a stream:
-        #: the response there was a 200 and the refusal is an event in its body,
-        #: so there is no header to read and nothing to guess from. That is the
-        #: main place to expect this to be ``None`` and back off on your own.
+        #: ``None`` where there was no usable header. Expect that in three
+        #: cases: a 429 the platform's edge answered before the request reached
+        #: the API (too many requests or connections from one address or, from
+        #: inside a computer, from all the computers on its host together),
+        #: which has no JSON body and no ``Retry-After`` or ``RateLimit-*``
+        #: headers, so :attr:`limit`, :attr:`remaining`, :attr:`reset` and
+        #: ``request_id`` are ``None`` too; a 429 the agent loop reported from
+        #: inside a stream, where the response was a 200 and the refusal is an
+        #: event in its body; a model provider's limit relayed without a wait.
+        #: In all three, back off on your own, doubling the wait between
+        #: retries; never pass this value to ``sleep`` unchecked.
         #:
         #: On a 429 the model API answered a non-streaming agent run with, this
         #: is the model API's own wait, which the platform forwards as
@@ -1035,11 +1050,14 @@ class ConflictError(APIError):
       many as its plan allows). Webhooks at the account's subscription cap, a
       test of a disabled webhook, an SSH key already registered and the SSH key
       limit are the same kind: none carries a ``reason``.
-    - ``code`` ``store_not_encrypted``: a new computer, a clone or a build
-      would have been placed on a host not verified right now as encrypting
-      its storage, and the platform makes new computers only on verified
-      hosts. Nothing was done and the source is unchanged; a later retry may
-      work, or contact support.
+    - ``code`` ``store_not_encrypted``: a new computer or a clone would have
+      been placed on a host not verified right now as encrypting its storage,
+      and the platform makes new computers only on verified hosts. Nothing was
+      done. A create sent again (same idempotency key) may be placed on
+      another host; a clone's source is unchanged, and a later retry may work
+      once its host is verified again, or contact support. A build refused for
+      the same reason answers 503 and raises :class:`UnavailableError`, not
+      this class.
 
     :func:`is_transient` answers ``False`` for a 409 with no word, unless its
     ``code`` is ``idempotency_in_progress`` or ``WORKSPACE_MOVING``, which the
@@ -1144,7 +1162,11 @@ class FileExistsError(ConflictError, builtins.FileExistsError):
 
 
 class CreateOnlyConflictError(ConflictError):
-    """A create-only upload refused with 409 whose reason could not be read.
+    """A create-only single-request write refused with 409 whose reason could not be read.
+
+    Raised by ``write_file`` only. A resumable-upload chunk's reasonless 409
+    (``write_file_chunk`` and ``upload_file``) is an offset or metadata
+    conflict with what is staged, and is raised as :class:`ConflictError`.
 
     ``write_file(path, data, overwrite=False)`` is answered 409 ``exists``
     (:class:`FileExistsError`) or 409 ``unsupported`` when it is refused. A 409
@@ -1209,6 +1231,13 @@ class UnavailableError(APIError):
       that counts what you already hold came back short.
     - **The host has no room for another guest**, which clears when something
       on it stops.
+
+    ``builds.start()`` can also answer 503 with ``code``
+    ``store_not_encrypted``: no builder verified as encrypting its storage is
+    taking builds right now. Nothing was sent and no build was charged, so
+    sending the same build again later is safe; unlike most 503s to a change,
+    its outcome is known. :func:`is_transient` still answers ``False``: it
+    does not clear in a moment, so do not resend it in a loop.
 
     None of these is a fault on the caller's side, which is why this is its own
     class rather than a bare :class:`APIError`. Unlike :class:`ConflictError`,
@@ -1451,13 +1480,16 @@ def is_transient(err: BaseException) -> bool:
       the platform sends ``draining`` only on the calls that start an agent
       run, and this relies on that, as it relies on ``contention`` and
       ``starting`` being meant.
-    * :class:`UnavailableError` FROM ``set_clipboard`` WITH ``reason``
-      ``contention`` — the host could not hold the guest's answer just then.
-      The platform says it clears in about a second, to send it again after
-      :attr:`~APIError.retry_after`, and that sending the same text again is
-      safe even if the first write landed. Only that route: the same 503 on a
-      synchronous command is not safe to send again, and the word must be at
-      the top of the body, on an answer not reached through a redirect.
+    * :class:`UnavailableError` FROM ``set_clipboard``, ``window_action`` OR
+      ``create_browser_connection`` WITH ``reason`` ``contention`` — the host
+      could not hold the guest's answer just then. The window action was
+      refused before it reached the computer, no connection was opened and no
+      token issued, and the clipboard text is safe to send again even if the
+      first write landed. The platform says it clears in about a second, to
+      send it again after :attr:`~APIError.retry_after`. Only those calls: the
+      same 503 on a synchronous command is not safe to send again, and the word
+      must be at the top of the body, on an answer not reached through a
+      redirect.
     * :class:`ConnectionError` — the request never left
 
     One 409 used to escape that first bullet, and this predicate could not be
@@ -1591,9 +1623,9 @@ def is_transient(err: BaseException) -> bool:
     # unknown outcome — which this one, by the platform's own word, is not.
     if _refused_while_draining(err):
         return True
-    # A clipboard write whose answer the host had no room to read: the
-    # platform says resending the same text is safe (see ``set_clipboard``).
-    if isinstance(err, APIError) and err._clipboard_write_busy:
+    # A busy 503 the platform says is safe to resend: a clipboard write, a
+    # window action or a browser-connection create (see _mark_busy_resendable).
+    if isinstance(err, APIError) and err._busy_resendable:
         return True
     if isinstance(err, UnavailableError):
         # A 503 on a change is an UNKNOWN outcome, not a refusal: the platform
@@ -1670,15 +1702,18 @@ def _refused_while_draining(err: BaseException) -> bool:
     return not any(field in body for field in _RUN_ACCOUNT_FIELDS)
 
 
-def _mark_clipboard_write_busy(err: APIError) -> None:
-    """Mark a ``set_clipboard`` refusal the platform says to send again.
+def _mark_busy_resendable(err: APIError) -> None:
+    """Mark a busy refusal the platform says to send again.
 
     A ``503`` whose body says ``reason: "contention"`` at the top, beside a
     string ``error``, on an answer not reached through a redirect: the host
-    was already holding as much guest-agent output as it has room for, so the
-    write's confirmation could not be read. Called only by ``set_clipboard``,
-    because nothing on the error names the route, and the same answer from a
-    synchronous command is not safe to replay.
+    was already holding as much guest-agent output as it has room for. Called
+    only by ``set_clipboard`` (the write's confirmation could not be read, and
+    the same text is safe to send again), ``window_action`` (the action was
+    not sent to the computer) and ``create_browser_connection`` (no
+    connection was opened and no token issued), because nothing on the error
+    names the route, and the same answer from a synchronous command is not
+    safe to replay.
     """
     if err.status != 503 or err._redirected:
         return
@@ -1687,7 +1722,7 @@ def _mark_clipboard_write_busy(err: APIError) -> None:
         return
     if not isinstance(body.get("error"), str):
         return
-    err._clipboard_write_busy = True
+    err._busy_resendable = True
 
 
 #: The one value of a suspend refusal's ``suspend_outcome`` this version knows.
