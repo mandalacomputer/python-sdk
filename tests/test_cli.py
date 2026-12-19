@@ -2152,6 +2152,34 @@ def test_workspaces_rm_without_yes_is_refused_before_any_request(
     assert "--yes" in error["message"]
 
 
+def test_workspaces_rm_says_it_deletes_the_workspace_webhook_subscriptions(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # A workspace delete also deletes the webhook subscriptions confined to it.
+    import json
+
+    from mandala_computer._async_resources import AsyncWorkspaces
+    from mandala_computer._resources import Workspaces
+
+    with respx.mock(assert_all_called=False) as mock:
+        assert _cli.main(["workspaces", "rm", "acme", "--json"]) == 1
+        assert not mock.calls
+    message = json.loads(capsys.readouterr().err)["error"]["message"]
+    assert "deletes the webhook subscriptions confined to it" in message
+    assert "`webhooks list`" in message
+    with pytest.raises(SystemExit):
+        _cli.main(["workspaces", "rm", "--help"])
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert "the key revocation and the webhook deletion" in help_text
+    with pytest.raises(SystemExit):
+        _cli.main(["workspaces", "--help"])
+    assert "DELETING its webhook subscriptions" in " ".join(capsys.readouterr().out.split())
+    for delete in (Workspaces.delete, AsyncWorkspaces.delete):
+        doc = " ".join((delete.__doc__ or "").split())
+        assert "Webhook subscriptions confined to the workspace" in doc
+        assert "the answer does not count them" in doc
+
+
 def test_workspaces_rm_explains_computer_and_secret_prerequisites(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

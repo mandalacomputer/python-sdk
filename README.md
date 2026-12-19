@@ -465,10 +465,15 @@ when the build is submitted, and the revision each had then is the one the
 build reads. A document may name at most 32, and `templates.validate()` does
 not check that limit. A malformed reference is a `400` saying what is wrong; one
 that does not resolve is a `400` with one sentence for every reason (deleted,
-never there, a workspace's, another account's) — neither is worth retrying. A value that
-could not be read is a `409` and a platform with no secrets keyring a `503`;
-both are worth retrying. Any other `409` from `start()` is a busy hypervisor,
-one build per host at a time, and is worth retrying too.
+never there, a workspace's, another account's) — neither is worth retrying. A
+secret that cannot be delivered (its value cannot be read, is not text an
+environment variable can carry, or it was deleted or left scope while the build
+was admitted) is a `409` with `reason` `unsupported`, final until you replace it
+or name another; a platform with no secrets keyring is a `503`, worth retrying.
+Of the other `409`s from `start()`, only `reason` `contention` (every builder
+busy or full) is worth retrying, and it can take up to about 45 minutes.
+`unsupported` (builders needing operator recovery, or none holding the parent
+image) is not. `is_transient()` makes this call for you.
 
 `wait()` does **not** raise for a build that failed. `succeeded` and `failed` are
 two situations with two remedies — one has an image, the other has a step to fix
@@ -779,11 +784,19 @@ identifying where those bytes came from.
 
 ```python
 c.stop()
-c.resize(cpu=4, ram_mb=8192)  # the computer must be stopped; disks grow only
+# must not be running; a suspended computer is accepted but loses its saved session
+c.resize(cpu=4, ram_mb=8192)  # disks grow only
 c.set_idle_suspend(120)  # minutes untouched before the host suspends it
 c.set_idle_suspend(0)  # never suspend it (capped per plan)
 c.set_idle_suspend(None)  # back to the host's own sweep
 ```
+
+A resize of a running computer is refused with `ConflictError`, `reason`
+`running`: stop it and send it again, because waiting or starting does not clear
+it. A suspended computer counts as stopped, so its resize is accepted, and its
+saved session (the open desktop and memory) is discarded for good; the next
+start is a cold boot. A memory snapshot taken before the resize cannot be
+restored afterwards either.
 
 `0` means never: no idle suspend and no eviction under memory pressure. It is
 capped per plan — Studio 1, Swarm 4, none on any other plan — and one
@@ -4337,6 +4350,13 @@ once. If the platform cannot confirm the workspace is
 empty, the answer is
 `UnavailableError` (503), also with nothing deleted; try again shortly.
 
+Deleting a workspace also deletes the webhook subscriptions confined to it
+(those created with a key scoped to it), in the same step, with every delivery
+record they hold, pending ones included. The answer does not count them, and
+account-wide subscriptions are untouched; a refused delete removes none. If they
+need to be kept or recreated, list them first with `client.webhooks.list()`
+using a key scoped to that workspace.
+
 A key confined to a workspace lists that one workspace and no other, and `get`
 of any other id raises `NotFoundError`, the same as one that does not exist (so
 does a deleted workspace a computer's `workspace_id` still names). `members()`
@@ -5052,7 +5072,7 @@ policy. None of these has a class of its own, and none is `is_transient()`:
 | `TRIAL_CREATE_PENDING` | 409 | the trial's computer is still being created. It clears by itself: wait for that computer. Do not create again on a timer, which could make a second one |
 | `TRIAL_FULL` | 503 | every trial slot is taken. Nothing was sent and nothing used up, so send it again after `retry_after` |
 | `TRIAL_UNAVAILABLE` | 503 | trials are paused right now. Nothing was sent and nothing used up. `trial_unavailable(err)` tells this and `TRIAL_FULL` apart from every other 503 |
-| `STORAGE_OVER_PLAN` | 402 | the account stores more than its plan allows: a create, clone, start, restart or restore is refused until it fits again. Delete snapshots or computers, or choose a larger plan |
+| `STORAGE_OVER_PLAN` | 402 | the account stores more than its plan allows: a create, clone, start, restart, restore or resume (including a call that would wake a suspended computer) is refused until it fits again. Delete snapshots or computers, or choose a larger plan |
 | `MACOS_LICENCE_REQUIRED` | 403 | a macOS computer asked to start, restart, restore or resume on an account that has not accepted Apple's macOS licence: an owner accepts it on the Billing page, then the same request succeeds |
 | `MACOS_PLAN_REQUIRED` | 403 | a macOS computer asked to come up on an account whose plan macOS does not run on (it runs on pay as you go and the Internal plan). Final until the plan changes: sending it again does not help |
 | `store_not_encrypted` | 409 | a create or clone would have placed a new computer on a host not verified right now as encrypting its storage. Nothing was done. A create sent again (same idempotency key) may be placed on another host, so try once or twice, not in a loop; a clone's source is unchanged, and a later retry may work once its host is verified again, or contact support |
@@ -5242,9 +5262,13 @@ or `PUBLIC_URL_LIMIT`, a webhook past the account's subscription cap or a test
 of a disabled one, an SSH key already registered or past the key limit, a
 seventeenth background command on one computer, `MoveRequiredError`,
 `FileExistsError`, `CreateOnlyConflictError`, `ComputerNotRunningError` and
-`template_image_preparing`. Some unclassified 409s do clear (a disk still being
-copied, another move running on the account): retry one of those yourself, in a
-bounded loop, once the message says that is what it is.
+`template_image_preparing`. A 409 that clears by waiting carries `reason`
+`contention` or `starting` (a disk still being copied, another computer's move
+running on the account), and `is_transient` already answers `True` for it.
+Apart from the two passing `code`s above, a 409 with no `reason` is not one that
+waiting fixes: read the message for the step it names rather than retrying. The
+one other exception is `TRIAL_CREATE_PENDING` (see the code table above): wait
+for that computer, and never create again.
 
 A retry loop on it terminates because it has a deadline, not because of any
 status: a guest agent that stays silent past its boot window does stop being a
@@ -5503,6 +5527,11 @@ Deleted secrets do not block workspace deletion; one that a computer,
 credential gateway or egress proxy still uses keeps counting toward the
 account's limit of 1000 secrets until nothing uses it, and one nothing uses
 frees its place at once.
+`rm` also deletes the webhook subscriptions confined to the workspace, with
+every delivery record they hold (pending ones included); the answer does not
+count them, and account-wide subscriptions are untouched. If they need to be
+kept or recreated, list them first with `webhooks list` using a key scoped to
+that workspace.
 
 `workspaces use WORKSPACE [--profile NAME]` saves a default workspace, by name
 or id, for a saved profile (`--profile`, else `MANDALA_PROFILE`, else the

@@ -56,8 +56,9 @@ Two subcommands address a computer by name or id:
     is the whole account's. ``create``, ``rename`` and
     ``rm`` need an owner's account-wide key; ``rename`` and ``rm`` take a name
     or an id. ``rm`` does nothing without ``--yes``, because deleting a
-    workspace revokes every API key confined to it (it must hold no computers
-    or active secrets).
+    workspace revokes every API key confined to it and deletes the webhook
+    subscriptions confined to it, with their delivery records (it must hold no
+    computers or active secrets).
     ``use`` saves a default workspace for a saved profile, in
     ``~/.mandala/defaults.json``, which ``secrets`` and ``api-keys create`` use
     when ``--workspace`` is not given (``use --clear`` removes it); ``current``
@@ -3648,7 +3649,9 @@ def _cmd_workspaces_rm(args: argparse.Namespace) -> int:
     if not args.yes:
         _die(
             lambda s: (
-                f"deleting workspace {s(args.workspace)} revokes every API key confined to it; "
+                f"deleting workspace {s(args.workspace)} revokes every API key confined to it "
+                "and deletes the webhook subscriptions confined to it, with their pending "
+                "deliveries (see `webhooks list`); "
                 "a workspace that still holds computers or active secrets cannot be deleted. "
                 "Move its computers with `move COMPUTER --workspace ID|unassigned` or delete them, "
                 "and explicitly delete its active secrets first. "
@@ -3905,12 +3908,15 @@ def _workspaces_parser(sub: Any) -> None:
         "rm",
         help=(
             "delete a workspace, by name or id, REVOKING every API key confined to it "
+            "and DELETING its webhook subscriptions "
             f"(it must hold no computers or active secrets; {owner})"
         ),
     )
     rm.add_argument("workspace", metavar="WORKSPACE")
     rm.add_argument(
-        "--yes", action="store_true", help="confirm the deletion and the key revocation (required)"
+        "--yes",
+        action="store_true",
+        help="confirm the deletion, the key revocation and the webhook deletion (required)",
     )
     rm.add_argument("--json", action="store_true", help="the answer as JSON")
     rm.set_defaults(fn=_cmd_workspaces_rm)
