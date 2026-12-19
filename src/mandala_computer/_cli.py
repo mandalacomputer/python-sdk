@@ -3998,7 +3998,7 @@ def _cut_redacted(text: str, keys: Sequence[str]) -> str:
     that cut is kept in part, and a part no longer matches the whole key. The
     TypeScript CLI masks a schedule's prompt the same way.
     """
-    text = _redacted(text, keys)
+    text = str(_redacted(text, keys))
     for key in keys:
         for n in range(min(len(key) - 1, len(text)), _CUT_KEY_MIN - 1, -1):
             if text.endswith(key[:n]):
