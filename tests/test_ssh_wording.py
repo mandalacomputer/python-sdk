@@ -32,10 +32,12 @@ def test_set_ssh_access_names_the_keys_that_do_not_log_in() -> None:
     for method in (Computer.set_ssh_access, AsyncComputer.set_ssh_access):
         doc = _doc(method)
         assert "every owner and member" not in doc
-        assert (
-            "except keys bound to another account and the keys of a member whose seat is suspended"
-            in doc
-        )
+        assert "except keys bound to another account and the keys of a member" not in doc
+        assert "whose invitation is not yet accepted, whose sign-in is suspended" in doc
+        assert "or whose seat is suspended" in doc
+        assert "no keys at all while the account is suspended" in doc
+        assert "requires two-factor authentication" in doc
+        assert "who has not set up a second factor" in doc
         assert "Viewers' keys never log in." in doc
 
 
@@ -51,4 +53,6 @@ def test_key_count_says_which_keys_are_counted() -> None:
     source = inspect.getsource(SshAccess)
     flat = " ".join(line.strip().lstrip("#:").strip() for line in source.splitlines())
     assert "every key of every owner and member" not in flat
-    assert "less keys bound to another account and those of seat-suspended members" in flat
+    assert "less keys bound to another account and those of people whose" in flat
+    assert "sign-in or seat is suspended; none while the account is suspended" in flat
+    assert "two-factor" not in flat

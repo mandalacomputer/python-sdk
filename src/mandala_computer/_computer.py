@@ -3203,9 +3203,14 @@ class Computer(ComputerFields):
     ) -> Computer:
         """Give this computer a new shape, and return it resized.
 
-        The computer must be **stopped** — the shape is what QEMU builds the
-        machine from, so changing it on a running one raises
-        :class:`~mandala_computer.ConflictError`. Disks grow only.
+        The computer must not be running. A running one raises
+        :class:`~mandala_computer.ConflictError` with ``reason`` ``"running"``:
+        stop it and call again, because waiting or starting does not clear it.
+        A SUSPENDED computer counts as stopped, so the resize is accepted, and
+        its saved session cannot survive it: the open desktop and memory are
+        discarded and the next start is a cold boot. Resume it and finish what
+        is open first, or accept the loss deliberately. A memory snapshot taken
+        before a resize cannot be restored afterwards either. Disks grow only.
 
         Its own method rather than keywords on :meth:`rename`, because the
         platform refuses a resize in combination with a rename or an idle window
@@ -3606,9 +3611,14 @@ class Computer(ComputerFields):
         On, the computer runs an SSH server reachable only through the
         platform's jump host, and accepts the registered keys of the account's
         owners and members (:attr:`~mandala_computer.Client.ssh_keys`), except
-        keys bound to another account and the keys of a member whose seat is
-        suspended. Viewers' keys never log in. Off, the server stops and open
-        SSH sessions are closed. No restart either way.
+        keys bound to another account; the keys of anyone whose invitation is
+        not yet accepted, whose sign-in is suspended, or whose seat is
+        suspended; no keys at all while the account is suspended; and, while
+        the account requires two-factor authentication, the keys of any owner
+        or member who has not set up a second factor (refused at every
+        connection, so this applies as soon as the requirement is turned on).
+        Viewers' keys never log in. Off, the server stops and open SSH sessions
+        are closed. No restart either way.
 
         ``enabled`` must be a real ``bool``. A computer made from a template
         image that predates SSH stores the setting and answers

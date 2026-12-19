@@ -453,7 +453,8 @@ class PlanLimitError(APIError):
     ``TRIAL_LIMIT`` is something a trial does not allow; ``TRIAL_CREATES_USED``
     is a trial that has launched all it may; ``STORAGE_OVER_PLAN`` is an
     account storing more than its plan allows, refused a create, clone,
-    start, restart or restore until what it stores fits the plan again:
+    start, restart, restore or resume (including any computer call that would
+    wake a suspended computer) until what it stores fits the plan again:
     delete snapshots or computers, or choose a larger plan. None clears by
     sending it again.
 
@@ -1063,9 +1064,13 @@ class ConflictError(APIError):
     ``code`` is ``idempotency_in_progress`` or ``WORKSPACE_MOVING``, which the
     platform documents as passing (OPL-5974). It answered ``True`` before, on
     the theory that most clear, and a retry loop built on it spun on every one
-    of the refusals above until its deadline. An unclassified 409 that does
-    clear, such as a computer whose disk is still being copied, is still worth
-    a bounded retry of your own once you have read the message.
+    of the refusals above until its deadline. A 409 that clears by waiting
+    carries ``reason`` ``contention`` or ``starting`` (a computer whose disk is
+    still being copied is one), which :func:`is_transient` already answers
+    ``True`` for. Apart from the two codes above, a 409 with no word does not
+    clear by waiting, so read its message for the step it names rather than
+    looping. The other exception is ``code`` ``TRIAL_CREATE_PENDING``: wait for
+    that trial's computer to finish being created rather than creating again.
     """
 
 

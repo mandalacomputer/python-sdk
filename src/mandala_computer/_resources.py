@@ -1632,13 +1632,23 @@ class Builds:
           deleted, never there, a workspace's, or another account's — is a 400
           with one sentence for all of them.
           Neither clears by retrying; fix the document.
-        - A secret whose value could not be read is a
-          :class:`~mandala_computer.ConflictError`, and a platform with no
-          secrets keyring is an :class:`~mandala_computer.UnavailableError`
-          (503). Both are worth retrying.
-        - Any other :class:`~mandala_computer.ConflictError` means a hypervisor
-          is busy — one build runs per host at a time — rather than that
-          anything is wrong with the document, and is worth retrying too.
+        - A secret the document names that cannot be delivered (its value
+          cannot be read, is not text an environment variable can carry, or
+          the secret was deleted or left the account-wide scope while the
+          build was admitted) is a :class:`~mandala_computer.ConflictError`
+          with ``reason`` ``"unsupported"``. It is final until the secret is
+          replaced or another is named. A platform with no secrets keyring is
+          an :class:`~mandala_computer.UnavailableError` (503), which is worth
+          retrying.
+        - Any other :class:`~mandala_computer.ConflictError` is told apart by
+          ``reason``. ``"contention"`` means every builder is busy with another
+          build or has no room for one. Nothing is wrong with the document,
+          and it is worth retrying; a build can hold a builder for up to about
+          45 minutes. ``"unsupported"`` means the builders that answered need
+          operator recovery or hold no image of the ``spec.from`` parent.
+          Waiting does not clear it. Use
+          :func:`~mandala_computer.is_transient` (or ``reason``), not the
+          exception class, to decide whether to retry.
 
         ``no_reuse`` builds again even when an image already carries this
         document's build digest. Identical documents normally share an image,
@@ -3195,7 +3205,13 @@ class Workspaces:
         :class:`~mandala_computer.UnavailableError` (503), also with nothing
         deleted; try again shortly. On success every API key confined to the
         workspace is REVOKED in the same step, whoever holds it, and
-        ``revoked_keys`` says how many."""
+        ``revoked_keys`` says how many. Webhook subscriptions confined to the
+        workspace (those created with a key scoped to it) are deleted in the
+        same step, with every delivery record they hold, pending ones
+        included; the answer does not count them, and account-wide
+        subscriptions are not affected. A refused delete removes none of them.
+        List them first with :meth:`Webhooks.list` under a key scoped to the
+        workspace if they need to be kept or recreated."""
         path = _api.workspace(workspace_id)
         return WorkspaceDeleted.from_api(self._t.json_object("DELETE", path))
 

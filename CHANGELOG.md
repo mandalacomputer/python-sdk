@@ -75,6 +75,30 @@ This is the summary you read to decide whether to upgrade.
   partial build listing still carries no marker rows.
 - A key minted by a key that expires gets that key's expiry when none is
   given, and asking for a later expiry raises `PermissionDeniedError`.
+- `workspaces.delete()` and `mandala-py workspaces rm` (help, `--yes` and the
+  confirmation message) say that deleting a workspace also deletes the webhook
+  subscriptions confined to it, with every delivery record they hold, pending
+  ones included; the answer counts only revoked keys, and account-wide
+  subscriptions are untouched.
+- `builds.start()`: a build secret that cannot be delivered is a final 409 with
+  reason `unsupported`, not a retryable one; other build 409s are told apart by
+  reason (`contention` is worth retrying, `unsupported` is not).
+- `resize()`: only a running computer is refused (reason `running`). A
+  suspended computer is accepted and loses its saved session; a memory
+  snapshot taken before a resize cannot be restored afterwards.
+- `set_ssh_access()`: names every key a computer does not accept (pending
+  invitations, suspended sign-ins and seats, a suspended account, and members
+  without a second factor while the account requires two-factor
+  authentication), refused at every connection.
+- `SshAccess.key_count`: keys of people whose sign-in or seat is suspended are
+  not counted, and no keys are counted while the account is suspended. The
+  count still includes keys refused only for a missing second factor, so a
+  positive count does not promise a login.
+- `ConflictError`: a 409 that clears by waiting carries reason `contention` or
+  `starting`; one with no reason does not, apart from the documented codes
+  (`TRIAL_CREATE_PENDING` among them).
+- `PlanLimitError`: `STORAGE_OVER_PLAN` also refuses a resume, including any
+  call that would wake a suspended computer.
 
 ## [0.35.0] - 2026-12-13
 

@@ -4061,8 +4061,9 @@ class SshAccess:
     #: It is sent again automatically, and a connection attempt sends it first.
     pending: bool
     #: How many keys may log in: the keys of the account's active owners and
-    #: members, less keys bound to another account and those of seat-suspended
-    #: members. ``0`` while SSH is off.
+    #: members, less keys bound to another account and those of people whose
+    #: sign-in or seat is suspended; none while the account is suspended.
+    #: ``0`` while SSH is off.
     key_count: int
     #: How many of those the computer is given. Fewer than :attr:`key_count`
     #: only when the account holds more keys than one computer accepts.
