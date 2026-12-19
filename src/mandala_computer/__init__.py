@@ -284,7 +284,7 @@ from ._socket_auth import SocketTarget
 from ._uploads import FileUpload, UploadInterruptedError
 from ._webhooks import REPLAY_WINDOW_S, verify
 
-__version__ = "0.35.0"
+__version__ = "0.36.0"
 
 
 __all__ = [
