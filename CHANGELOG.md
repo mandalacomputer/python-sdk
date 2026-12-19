@@ -86,10 +86,14 @@ This is the summary you read to decide whether to upgrade.
 - `resize()`: only a running computer is refused (reason `running`). A
   suspended computer is accepted and loses its saved session; a memory
   snapshot taken before a resize cannot be restored afterwards.
-- `set_ssh_access()` and `SshAccess.key_count`: the full list of keys a
-  computer does not accept (pending invitations, suspended sign-ins and seats,
-  a suspended account, and members without a second factor while the account
-  requires two-factor authentication).
+- `set_ssh_access()`: names every key a computer does not accept (pending
+  invitations, suspended sign-ins and seats, a suspended account, and members
+  without a second factor while the account requires two-factor
+  authentication), refused at every connection.
+- `SshAccess.key_count`: keys of people whose sign-in or seat is suspended are
+  not counted, and no keys are counted while the account is suspended. The
+  count still includes keys refused only for a missing second factor, so a
+  positive count does not promise a login.
 - `ConflictError`: a 409 that clears by waiting carries reason `contention` or
   `starting`; one with no reason does not, apart from the documented codes
   (`TRIAL_CREATE_PENDING` among them).
