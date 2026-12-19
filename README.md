@@ -177,9 +177,16 @@ of the computer — the display is part of the machine QEMU builds, so there is 
 method that changes it later. Pick it deliberately if a model is going to drive
 the desktop: every coordinate it produces is in that space.
 
-Every computer is a Linux desktop today. Windows guests are not offered on any
-plan; where this README mentions Windows it is describing behaviour the client
-already supports for when they are.
+Computers are Linux desktops unless the account has been granted another
+operating system. macOS computers (`os == "macos"`) are available on request,
+per account, and show as `capabilities.macos`. They run on pay as you go (and
+Internal), and an owner must accept Apple's macOS licence before one starts
+(`MACOS_PLAN_REQUIRED` / `MACOS_LICENCE_REQUIRED` otherwise). Windows computers
+(`os == "windows"`) come only from an administrator's grant to the account,
+shown as `capabilities.windows`; no plan includes them, and such a computer
+cannot be cloned, resized or moved. Read the account's capabilities (or a
+computer's `os`) rather than assuming Linux; where this README says a feature
+is Linux-only, macOS and Windows computers refuse it.
 
 ### Sizes
 
@@ -2735,7 +2742,8 @@ await client.delete(session)
 ```
 
 The server must listen on `0.0.0.0`, not `127.0.0.1`. A private URL needs an
-account API key (`Authorization: Bearer`) or a signed-in browser to open. A
+account API key without an expiry (`Authorization: Bearer`; an expiring key or
+guest token gets 401) or a signed-in browser to open. A
 port that was not in `exposed_ports` is refused by the SDK; a plan without
 public URLs, or one at its limit, raises `ExposedPortUnavailableError` with the
 platform's `code` in its `context`. URLs the session made are removed when it
@@ -3258,9 +3266,12 @@ management, prefer `client.public_urls` over fetching a handle with
 
 `access` is `"public"` (anyone with the link) or `"private"`. Omitted access
 defaults to public on paid plans and private on trials; trials cannot request
-public access. A private URL accepts an account API key as `Authorization:
-Bearer` (a workspace-scoped key must match the computer's workspace), or a
-browser signed in to that URL through the dashboard's Open button. The API key
+public access. A private URL accepts an account API key that does not expire,
+sent as `Authorization: Bearer` (a workspace-scoped key only on that
+workspace's computers, a key limited to computers only on those; never a key
+with an expiry or a guest token, which get 401), or a browser signed in to that
+URL through the dashboard's Open button. Creating or changing a URL with a key
+that expires raises `PermissionDeniedError` (403). The API key
 never reaches the app. The label is the URL and never
 changes; delete the URL and make another for a new name. A deleted URL's label
 stays with the account: no other account can ever take it, and the account may
@@ -3303,9 +3314,9 @@ upstream as `Authorization: Bearer <secret>`, or as `x-api-key: <secret>` with
 `auth_header="x-api-key"`. Nothing is delivered into the computer, so nothing
 in it can read the secret.
 
-The secret's value must be printable ASCII with no spaces or line breaks, and a
-trailing newline counts. Any other value is refused with a `400` when the binding
-is created. A later replace with such a value is not refused, and every call
+The secret's value must be printable ASCII with no spaces or line breaks, except
+that one line break at the very end (`\n` or `\r\n`) is allowed and is not
+sent. Any other value is refused with a `400` when the binding is created. A later replace with such a value is not refused, and every call
 through the binding then answers `503` inside the computer until
 `client.secrets.set(...)` replaces it again; the binding does not need remaking.
 
@@ -3664,7 +3675,7 @@ account-wide, is a different key and is not found.
 ```python
 snap = c.snapshot()  # disk, works while running
 snap = c.snapshot(memory=True, name="before-upgrade")  # + live RAM, resumes without booting
-client.snapshots.restore(snap.id)  # done when it returns; raises OperationFailedError
+client.snapshots.restore(snap.id)  # done when it returns (macOS: boot started, not finished)
 ack = client.snapshots.restore(snap.id, wait=False)  # answers as soon as accepted
 if ack.accepted and ack.operation_id:  # still running: wait on it yourself
     client.operations.wait(ack.operation_id, timeout=2700)
@@ -3681,7 +3692,13 @@ long chain can take tens of minutes, so the SDK asks the platform to answer
 `202` as soon as it accepts one, then waits on the restore's operation
 (`timeout=2700` seconds by default) and raises `OperationFailedError` if it
 fails (`code` `restore_failed`, `lost`, ...). A platform that answers `200`
-has already finished. `wait=False` returns the answer at once, with
+has already finished, except on a macOS computer: there the `200` comes once
+the restored disk is in place and its boot has been started, not finished. The
+computer still reads `starting` and the boot can still fail, so poll it while
+it is `starting` (allow about five minutes, for example
+`client.computers.get(id).wait_until_running(timeout=300)`); `stopped`,
+`suspended` or `error` means the boot failed, and since a failed boot can also
+stay `running`, confirm with a short `exec`. `wait=False` returns the answer at once, with
 `ack.accepted` saying whether the restore was still running. A `202` with no
 `operation_id` cannot be waited on: `wait=True` raises `OutcomeUnknownError`,
 since the restore may still be running; read the computer. An error raised
@@ -3716,10 +3733,11 @@ polls the snapshot listing for that id and returns when it stops reading
 point the snapshot can be restored, cloned or deleted. It does not wait for
 `durable` — that is backup replication, and nothing is gated on it.
 
-Every refusal is still immediate and still the exception it always was: a
-`ConflictError` for a capture already running or a disk still being copied, a
-`PlanLimitError` for an allowance that will not stretch, a `MandalaError` for a
-memory snapshot of a computer that is not running.
+Every refusal is still immediate: a `ConflictError` for a capture already
+running or a disk still being copied, a `PlanLimitError` for an allowance that
+will not stretch, and a `ConflictError` with reason `"unavailable"` (409, not
+transient) for a memory snapshot of a computer that is not running: start it,
+then take the snapshot.
 
 Admission adds one more, a 503 `UnavailableError`. Manual captures on one
 account are admitted one at a time, so a capture asked for while another is
@@ -4011,7 +4029,9 @@ inventory has numeric zeros. Missing or malformed required fields raise
 `MandalaError`; the SDK never turns them into an empty account. Unknown future
 fields remain available in `raw`.
 
-`capabilities.windows` says whether the plan permits Windows computers.
+`capabilities.windows` says whether this account may create Windows computers,
+which come only from an administrator's grant to the account, never from a
+plan.
 `capabilities.macos` says whether this account may create macOS computers
 (`os == "macos"`), which are available on request rather than with a plan; it
 reads `False` against a platform that does not send it.
@@ -4082,7 +4102,14 @@ email, key id or staff `op_…` label), `action` (exact, or a prefix ending in
 `.*`) and `target`; `limit` is 1 to 200 (default 50). A cursor belongs to the
 filters it came back with, so send the same ones with it. Read `complete`
 before relying on an absence: when it is `False`, `gaps` says when entries are
-known to be missing.
+known to be missing. Each gap's `reason` is `store-unavailable` (entries could
+not be written when they happened; ones still waiting are written later and the
+gap goes away, so a gap that stays means they will never appear),
+`row-limit-refused` (the oldest refused entries were removed because the account
+passed its ceiling) or `row-limit` (the oldest other entries were removed). At
+most the 20 most recently ended gaps are listed, plus one for entries still
+waiting to be written; when 20 are listed there may be others, so ask again with
+a narrower `from_`/`to` and skip gaps already seen.
 
 `export()` takes the same filters and answers an `AuditLogExport` of up to
 10,000 entries as CSV (the default) or JSON Lines (`format="jsonl"`): the
@@ -4241,7 +4268,8 @@ with Client() as client:
 `expires_in_hours` (above 0, at most 8784) sets the expiry; `computer_ids` limits
 the key to 1 to 50 computers. A key past its expiry is refused with
 `AuthenticationError` (`API key expired`). A key that expires can mint keys only
-if they expire no later than it does. A key limited to computers answers
+if they expire no later than it does: one minted with no expiry gets the minting
+key's expiry, and asking for a later one raises `PermissionDeniedError`. A key limited to computers answers
 `NotFoundError` for any other computer, and `PermissionDeniedError` with no
 `reason` on a route the limit rules out, such as webhooks and API keys.
 
@@ -4549,9 +4577,11 @@ coordinate space for a desktop nobody read is the one wrong answer worth
 refusing to give.
 
 Builds are the exception, and the reason to read `is_complete` there rather than
-the rows. A short build listing has no marked rows at all — the platform keeps
-no record of which hypervisor ran which build, so the missing ones are simply
-absent and `incomplete` is `0` rather than a count. An outage and an account
+the rows. A short build listing has no marked rows at all — the platform knows
+which hypervisors may hold an account's builds (which decides whether an
+unreachable one fails the listing), but not which builds each still holds, so
+the missing ones are simply absent and `incomplete` is `0` rather than a
+count. An outage and an account
 that has never built anything are the same rows; only the `Listing` tells them
 apart.
 

@@ -1546,7 +1546,11 @@ class Snapshot:
     #:
     #: ``"capturing"``
     #:     Still being taken, and NOT a snapshot yet: restore, clone and delete
-    #:     all answer 404 on one. It can appear anywhere in a listing, which
+    #:     all answer 404 on one (raised as NotFoundError). On a macOS computer
+    #:     they raise ConflictError (409) instead, with reason ``contention``:
+    #:     ``code`` is ``capturing`` for a delete and ``not_ready`` for a
+    #:     restore or clone. It clears when the capture lands, so wait and
+    #:     retry. It can appear anywhere in a listing, which
     #:     has no account-wide order, so read ``state`` on every row. THE ID IS
     #:     ALREADY THE SNAPSHOT'S OWN — allocated before the copy starts, kept
     #:     when it lands — so this is the row to poll rather than a stand-in
@@ -1638,8 +1642,11 @@ class Snapshot:
 
         What :meth:`~mandala_computer.Computer.snapshot` hands back under
         ``wait=False``, and what a listing shows for a capture somebody else
-        started. Restore, clone and delete all 404 on one; :attr:`id` is
-        nonetheless the id the snapshot will keep, so it is what to poll on.
+        started. Restore, clone and delete all raise NotFoundError on one, or
+        ConflictError with reason ``contention`` (code ``capturing`` or
+        ``not_ready``) on a macOS computer, which clears when the capture
+        lands; :attr:`id` is nonetheless the id the snapshot will keep, so it
+        is what to poll on.
         """
         return self.state == "capturing"
 
@@ -1892,7 +1899,9 @@ class AccountPerComputer:
 class AccountCapabilities:
     """What the account may create beyond Linux computers.
 
-    ``windows``: whether the plan permits Windows computers. ``macos``: whether
+    ``windows``: whether this account may create Windows computers, which come
+    only from an administrator's grant to the account, never from a plan.
+    ``macos``: whether
     this account may create macOS computers, which are granted per account on
     request rather than by a plan. A platform that does not send ``macos``
     reads ``False``.
@@ -4197,9 +4206,11 @@ class PublicUrl:
     #: The port inside the computer this URL serves.
     port: int
     #: ``"public"``: anyone with the link. ``"private"``: an account API key
-    #: (workspace-scoped keys must match the computer's workspace), or browser
-    #: sign-in through the dashboard's Open button. The key never reaches the
-    #: app. Never another access mode: an answer naming another
+    #: that does not expire (a workspace-scoped key only on that workspace's
+    #: computers, a key limited to computers only on those; a key with an
+    #: expiry or a guest token gets 401), or browser sign-in through the
+    #: dashboard's Open button. The key never reaches the app. Creating or
+    #: changing a URL with a key that expires is refused (403). Never another access mode: an answer naming another
     #: mode is refused, since a caller branching on :attr:`is_private` would
     #: otherwise read an unknown policy as public.
     access: str
@@ -6575,8 +6586,14 @@ class AuditGap:
     #: How many entries are missing, when known.
     lost: int | None
     #: ``store-unavailable`` (entries could not be written when they happened;
-    #: they may still arrive) or ``row-limit`` (the oldest were removed because
-    #: the account passed its ceiling). An open set.
+    #: entries still waiting for a retry are written later with their original
+    #: time, and the gap then goes away, so a gap that stays means the entries
+    #: were given up on and will never appear in the log or the export),
+    #: ``row-limit-refused`` (the oldest refused entries were removed because
+    #: the account passed its ceiling; refused entries are removed first) or
+    #: ``row-limit`` (the oldest other entries were removed because the account
+    #: was still over its ceiling with no refused entry left to remove). An
+    #: open set.
     reason: str
 
     @classmethod
@@ -6604,6 +6621,12 @@ class AuditLogPage:
     next_cursor: str | None
     #: ``False`` when the platform knows entries are missing in the window.
     complete: bool
+    #: Known gaps overlapping the window asked for, newest-ending first. At
+    #: most the 20 that ended most recently are listed (plus one
+    #: ``store-unavailable`` gap for entries still waiting to be written); when
+    #: 20 are listed there may be others, so ask again with a narrower
+    #: ``from_``/``to`` and skip gaps already seen. Gaps can overlap, so a
+    #: narrower window can show more but cannot promise a complete list.
     gaps: builtins.list[AuditGap]
     #: How long entries are kept, in days.
     retention_days: int
