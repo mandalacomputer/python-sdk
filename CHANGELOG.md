@@ -9,6 +9,45 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+### Fixed
+
+- `events()` and `wait_for()` on a macOS computer (sync and async) end at once
+  with a settled error saying the computer runs macOS and has no event stream,
+  instead of suggesting an outdated host or a watch-only credential.
+- `upload_file()` (and `mandala-py scp` of large files) now recovers when the
+  computer is suspended as a chunk arrives (409, reason `contention`) instead
+  of raising a conflict: it waits, reads the upload's status (which resumes the
+  computer) and resends from the offset it reports, within the same budget of
+  refusals in a row. `write_file_chunk()` still never retries.
+- `is_transient()` now returns `True` for a 503 with reason `contention` from
+  `window_action()` and `create_browser_connection()`, sync and async, as it
+  already did for `set_clipboard()`. These are refused before anything reaches
+  the computer, so sending the same request again after `retry_after` is safe.
+  The same 503 from `exec()` is still not transient.
+- `Computer.vnc` is no longer `None` for a viewer-role caller: the platform
+  sends that caller only the watch-only half, and it now decodes with
+  `view_url`, `view_token` and `embed_url` set and `token`, `url`,
+  `terminal_url` and `events_url` empty. `None` still means no connect surface
+  at all. An event wait from such a key ends with the watch-only answer rather
+  than retrying as if the host were unreachable.
+- Create-only chunk uploads (`write_file_chunk(..., overwrite=False)` and
+  `upload_file`) no longer report a staged-offset conflict as a create-only
+  refusal: a chunk 409 with no reason is raised as `ConflictError` with the
+  platform's own message, whatever `overwrite` was sent. Read `file_upload()`
+  and resend from its offset. `CreateOnlyConflictError` is now raised only by
+  the single-request `write_file`.
+
+### Documentation
+
+- `RateLimitError.retry_after` is `None` on a 429 the platform's edge answers
+  before the request reaches the API, which has no `Retry-After`,
+  `RateLimit-*` headers, JSON body or request id: back off yourself, doubling
+  the wait.
+- `store_not_encrypted` is a 409 on a create or clone and a 503
+  (`UnavailableError`, with `code` set) on `builds.start()`, where nothing was
+  sent and no build was charged.
+- `VncConnect.events_url` is empty on macOS computers as well as Windows ones.
+
 ## [0.35.0] - 2026-12-13
 
 ### Added

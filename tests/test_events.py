@@ -1062,6 +1062,47 @@ def test_a_windows_guest_has_nowhere_to_run_the_watcher(
         list(c.events(backoff=0.001))
 
 
+MACOS = {**COMPUTER, "os": "macos", "vnc": {**COMPUTER["vnc"], "events_url": ""}}  # type: ignore[dict-item]
+
+
+@respx.mock
+def test_a_macos_computer_has_no_event_stream(
+    client: mc.Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Named for what it is: not an old host, not a watch-only key, and no
+    socket is opened (the dialer has no script, so a dial fails the test)."""
+    respx.get(f"{BASE}/computers/vm-1").mock(httpx.Response(200, json=MACOS))
+    dialer = Dialer().install(monkeypatch)
+    c = client.computers.get("vm-1")
+    with pytest.raises(mc.MandalaError, match="runs macOS") as events_err:
+        list(c.events(backoff=0.001))
+    with pytest.raises(mc.MandalaError, match="runs macOS") as wait_err:
+        c.wait_for("process.exited", timeout=5)
+    for err in (events_err.value, wait_err.value):
+        assert "watch-only" not in str(err)
+        assert "predate" not in str(err)
+    assert dialer.urls == []
+
+
+@respx.mock
+async def test_async_a_macos_computer_has_no_event_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    respx.get(f"{BASE}/computers/vm-1").mock(httpx.Response(200, json=MACOS))
+    dialer = Dialer(cls=AsyncFakeSocket).install(monkeypatch)
+    async with mc.AsyncClient("gck_test", base_url=BASE) as client:
+        c = await client.computers.get("vm-1")
+        with pytest.raises(mc.MandalaError, match="runs macOS") as events_err:
+            async for _ in c.events(backoff=0.001):
+                pass
+        with pytest.raises(mc.MandalaError, match="runs macOS") as wait_err:
+            await c.wait_for("process.exited", timeout=5)
+    for err in (events_err.value, wait_err.value):
+        assert "watch-only" not in str(err)
+        assert "predate" not in str(err)
+    assert dialer.urls == []
+
+
 @respx.mock
 def test_a_missing_events_url_is_not_retried(
     client: mc.Client, monkeypatch: pytest.MonkeyPatch

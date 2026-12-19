@@ -823,11 +823,13 @@ class VncConnect:
     browser. Both end when the computer restarts.
     """
 
-    #: Websocket URL carrying ``token``. Full control.
+    #: Websocket URL carrying ``token``. Full control. Empty for a viewer-role
+    #: caller, who is given only the watch-only view.
     url: str
     #: Websocket URL carrying ``view_token``. Watch only.
     view_url: str
     #: The credential inside :attr:`url`, for building your own noVNC URL.
+    #: Empty for a viewer-role caller, who is given only the watch-only view.
     token: str
     #: The credential inside :attr:`view_url`.
     view_token: str
@@ -851,8 +853,7 @@ class VncConnect:
     #: what :meth:`Computer.events` opens. Carries the same controlling
     #: credential as :attr:`url`, so treat it as that credential: a window title
     #: is content, which is why a watch-only connection is given no URL here at
-    #: all. ``""`` on a Windows guest, which has nowhere to run the watcher the
-    #: guest half of the stream needs.
+    #: all. ``""`` on Windows and macOS computers, which have no event stream.
     #:
     #: Re-read it rather than keeping it. The credential in it is rotated by a
     #: restart, and a restart is one of the ordinary reasons the socket dropped
@@ -907,12 +908,15 @@ class VncConnect:
 
     @classmethod
     def from_api(cls, d: Mapping[str, Any] | None) -> VncConnect | None:
-        """Build one, or ``None`` when the API did not supply a full set.
+        """Build one, or ``None`` when the API supplied no connect surface.
 
-        Absent rather than partial is the platform's own rule: a URL built over
-        a missing credential is a string indistinguishable from a working one
-        that answers 401 forever. Anything short of both credentials is treated
-        as no connect surface at all.
+        A response may carry only the watch-only credential, as it does for a
+        viewer-role caller: then ``token``, ``url``, ``terminal_url`` and
+        ``events_url`` are empty strings, and nothing here opens a controlling
+        socket from them. ``None`` means no connect surface at all: the object
+        absent, or without a ``view_token``. A URL built over a missing
+        credential is a string indistinguishable from a working one that
+        answers 401 forever, so no URL is ever built here.
 
         Which is why every URL here is read as ``or ""`` rather than through a
         ``dict.get`` default: a default answers a missing key and a JSON
@@ -927,7 +931,10 @@ class VncConnect:
             return None
         token = str(d.get("token") or "")
         view_token = str(d.get("view_token") or "")
-        if not token or not view_token:
+        # A viewer-role caller is sent only the watch-only half: a surface with
+        # a view_token and nothing controlling. That is still a surface, with
+        # its controlling fields empty; only no view_token means none at all.
+        if not view_token:
             return None
         return cls(
             url=str(d.get("url") or ""),

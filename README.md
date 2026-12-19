@@ -3072,8 +3072,8 @@ A nomination is refused before any of that: a path this host cannot honour is a
 at once across every stream open on it is a `409`. Neither is retried — they are
 decisions rather than weather.
 
-`events_url` is absent on a Windows guest and on a watch-only connect surface,
-and the credential in it is rotated by a restart — which is why every reconnect
+`events_url` is absent on Windows and macOS computers and on a watch-only
+connect surface, and the credential in it is rotated by a restart — which is why every reconnect
 re-reads the computer rather than reusing a URL that is now a 401 nobody can
 explain.
 
@@ -5025,7 +5025,8 @@ policy. None of these has a class of its own, and none is `is_transient()`:
 | `STORAGE_OVER_PLAN` | 402 | the account stores more than its plan allows: a create, clone, start, restart or restore is refused until it fits again. Delete snapshots or computers, or choose a larger plan |
 | `MACOS_LICENCE_REQUIRED` | 403 | a macOS computer asked to start, restart, restore or resume on an account that has not accepted Apple's macOS licence: an owner accepts it on the Billing page, then the same request succeeds |
 | `MACOS_PLAN_REQUIRED` | 403 | a macOS computer asked to come up on an account whose plan macOS does not run on (it runs on pay as you go and the Internal plan). Final until the plan changes: sending it again does not help |
-| `store_not_encrypted` | 409 | a create, clone or build would have placed a new computer on a host not verified right now as encrypting its storage. Nothing was done and the source is unchanged; a later retry may work, or contact support |
+| `store_not_encrypted` | 409 | a create or clone would have placed a new computer on a host not verified right now as encrypting its storage. Nothing was done. A create sent again (same idempotency key) may be placed on another host, so try once or twice, not in a loop; a clone's source is unchanged, and a later retry may work once its host is verified again, or contact support |
+| `store_not_encrypted` | 503 | `builds.start()`: no builder verified as encrypting its storage is taking builds right now. Nothing was sent and no build was charged; sending the same build again later may work (raised as `UnavailableError`, with `code` set) |
 | `MFA_REQUIRED` | 403 | the account requires two-factor authentication and the person this credential acts for has not set it up. It carries `reason` `revoked`, but no new credential is needed: they set it up in the dashboard, under Settings, Security, and the same credential works again |
 | `AGENT_DISABLED_BY_POLICY` | 403 | the built-in agent is turned off for the account (`disable_agent`, see [Account policy](#account-policy)); nothing was sent to a model provider |
 | `SNAPSHOT_SCHEDULES_DISABLED_BY_POLICY` | 403 | snapshot schedules are turned off for the account (`disable_snapshot_schedules`); manual snapshots still work |
@@ -5072,7 +5073,12 @@ instead of behind another request. See [Files](#files).
 `APIError.retry_after` carries a valid `Retry-After` header in seconds, including
 on `RateLimitError` and template preparation refusals. It is `None` when that
 metadata is absent or malformed; a delay alone does not make an operation safe
-to retry. Every route on this surface is metered, including ones that go on to
+to retry. A `RateLimitError` the platform's edge answered before the request
+reached the API (too many requests or connections from one address or, from
+inside a computer, from all the computers on its host together) has no
+`Retry-After`, no `RateLimit-*` headers, no JSON body and no request id, so
+`retry_after` is `None`: nothing was done, and the remedy is to back off
+yourself, doubling the wait between retries. Every route on this surface is metered, including ones that go on to
 answer 404 — the meter runs before the routing does — so a burst of anything
 counts against the same budget.
 That budget is generous, in the low thousands of requests a minute even at the

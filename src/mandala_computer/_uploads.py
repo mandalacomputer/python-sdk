@@ -78,19 +78,32 @@ def busy_unavailable(error: APIError) -> bool:
     return not (isinstance(error.body, Mapping) and "suspend_outcome" in error.body)
 
 
+def suspended_chunk(error: APIError) -> bool:
+    """Whether a chunk's 409 says the computer was suspended as it arrived.
+
+    Such a refusal carries ``reason`` ``"contention"`` (with
+    ``resume_required``) and staged nothing. Reading the upload's status
+    resumes the computer, and the upload resends from the offset it reports.
+    A 409 with no reason, or any other reason, is not this.
+    """
+    return error.status == 409 and error.reason == "contention"
+
+
 def chunk_busy_wait(error: APIError, waits: int) -> float | None:
     """Seconds to wait out a busy chunk refusal, or None to raise ``error``.
 
     The platform refuses a chunk with 429 while another chunk for the same
     computer, or too many for the account, are still in flight, and with 503
     while the host's upload buffers or guest-agent reply pool are full (see
-    :func:`busy_unavailable`). A 429 staged nothing; such a 503 may also be
-    a lost answer for a chunk that was staged. The remedy is to wait
+    :func:`busy_unavailable`). It refuses one with 409 ``contention`` when
+    the computer was suspended as the chunk arrived (see
+    :func:`suspended_chunk`). A 429 and that 409 staged nothing; such a 503
+    may also be a lost answer for a chunk that was staged. The remedy is to wait
     ``Retry-After``, read status and resend from the offset it reports (see
     :func:`reconcile_after_wait`). Every other error, and any once ``waits``
     are spent, answers None.
     """
-    if not isinstance(error, RateLimitError) and not busy_unavailable(error):
+    if not (isinstance(error, RateLimitError) or busy_unavailable(error) or suspended_chunk(error)):
         return None
     if waits >= CHUNK_BUSY_WAITS:
         return None
