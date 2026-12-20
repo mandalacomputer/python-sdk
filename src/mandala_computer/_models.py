@@ -5915,7 +5915,7 @@ def _ledger_instant(d: Mapping[str, Any], key: str, where: str) -> str:
     value = d.get(key)
     if isinstance(value, str) and _UTC_INSTANT.fullmatch(value):
         try:
-            datetime.strptime(value[:19], "%Y-%m-%dT%H:%M:%S")
+            datetime.strptime(value[:19] + "+0000", "%Y-%m-%dT%H:%M:%S%z")
         except ValueError:
             pass
         else:
