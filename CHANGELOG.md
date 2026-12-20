@@ -9,13 +9,15 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+## [0.36.1] - 2026-12-20
+
 ### Fixed
 
 - The OpenAI Agents sandbox no longer ends a command with `ExecTransportError`
   when its output is read before the computer has created the command's output
   log (409, code `output_unavailable`, with no reason the output was lost).
   While the command is running and nothing has been read from its log yet, it
-  waits and reads the same output again, for up to 30 seconds and never past
+  waits and reads the same output again, for about 30 seconds and never past
   the command's timeout, which ends it with `ExecTimeoutError` as for any
   command that runs too long. Output reported lost, and a log that cannot be
   opened after the command exited or after it was read, still fail at once.
@@ -2567,7 +2569,8 @@ No effect on the published surface, listed because it is most of the window.
 - Surface inventory parsing hardened in the same direction, before the scanner
   was retired.
 
-[Unreleased]: https://github.com/mandalacomputer/python-sdk/compare/v0.36.0...HEAD
+[Unreleased]: https://github.com/mandalacomputer/python-sdk/compare/v0.36.1...HEAD
+[0.36.1]: https://github.com/mandalacomputer/python-sdk/compare/v0.36.0...v0.36.1
 [0.36.0]: https://github.com/mandalacomputer/python-sdk/compare/v0.35.0...v0.36.0
 [0.35.0]: https://github.com/mandalacomputer/python-sdk/compare/v0.34.0...v0.35.0
 [0.34.0]: https://github.com/mandalacomputer/python-sdk/compare/v0.33.0...v0.34.0
