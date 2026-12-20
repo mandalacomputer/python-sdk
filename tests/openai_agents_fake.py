@@ -138,6 +138,12 @@ class FakePlatform:
         #: How many output reads to refuse as a log that cannot be opened yet,
         #: before serving them; ``-1`` refuses every one.
         self.log_missing = 0
+        #: Output reads asking past this stdout offset are refused as a log
+        #: that cannot be opened.
+        self.log_missing_past: int | None = None
+        #: An output read waits (up to 5 s) until the command printed this
+        #: many stdout bytes.
+        self.output_waits_for = 0
         #: Wait for a command to finish before answering its state, so the
         #: state read reports it exited.
         self.settle_before_state = False
@@ -471,12 +477,34 @@ class FakePlatform:
                     self.log_missing -= 1
                 return httpx.Response(409, json=LOG_NOT_OPENABLE)
             params = request.url.params
-            return httpx.Response(
-                200,
-                json=job.output(
-                    int(params["stdout_offset"]), int(params["stderr_offset"]), int(params["limit"])
-                ),
-            )
+            if (
+                self.log_missing_past is not None
+                and int(params["stdout_offset"]) > self.log_missing_past
+            ):
+                return httpx.Response(409, json=LOG_NOT_OPENABLE)
+
+            def serve() -> httpx.Response:
+                return httpx.Response(
+                    200,
+                    json=job.output(
+                        int(params["stdout_offset"]),
+                        int(params["stderr_offset"]),
+                        int(params["limit"]),
+                    ),
+                )
+
+            if len(job.stdout) < self.output_waits_for:
+                wanted = self.output_waits_for
+
+                async def later() -> httpx.Response:
+                    for _ in range(500):
+                        if len(job.stdout) >= wanted:
+                            break
+                        await asyncio.sleep(0.01)
+                    return serve()
+
+                return later()  # type: ignore[return-value]
+            return serve()
         if self.settle_before_state:
             job.proc.wait()
             for reader in job.readers:

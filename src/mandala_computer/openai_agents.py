@@ -713,8 +713,6 @@ class MandalaSandboxSession(BaseSandboxSession):
                     },
                     retryable=False,
                 )
-            # Only a running command's first read may meet a log not created yet.
-            waitable = None if log_seen or meta.status != "running" else _log_not_created
             try:
                 while True:
                     part = await clock.read(
@@ -725,7 +723,11 @@ class MandalaSandboxSession(BaseSandboxSession):
                             stderr_offset=len(stderr),
                             limit=_READ_LIMIT,
                         ),
-                        not_ready=waitable,
+                        # Only a running command's first read may meet a log
+                        # not created yet; once a page was read, it fails at once.
+                        not_ready=(
+                            None if log_seen or meta.status != "running" else _log_not_created
+                        ),
                     )
                     log_seen = True
                     stdout += part.stdout
@@ -737,10 +739,12 @@ class MandalaSandboxSession(BaseSandboxSession):
                 now = asyncio.get_running_loop().time()
                 if log_wait_since is None:
                     log_wait_since = now
-                elif now - log_wait_since >= _LOG_WAIT:
+                waited = now - log_wait_since
+                if waited >= _LOG_WAIT:
                     _raise_exec_transport(waiting.error, argv)
                 clock.check()
-                await clock.pause()
+                # No pause runs past the wait's own budget.
+                await clock.pause(at_most=_LOG_WAIT - waited)
                 continue
             if meta.status == "exited" and meta.exit_code is not None:
                 return ExecResult(
@@ -2360,9 +2364,11 @@ class _Clock:
         if left is not None and left <= 0:
             self.expired()
 
-    async def pause(self) -> None:
+    async def pause(self, at_most: float | None = None) -> None:
         left = self.left()
         wait = self._delay if left is None else min(self._delay, left)
+        if at_most is not None:
+            wait = min(wait, at_most)
         await asyncio.sleep(max(wait, 0.0))
         self._delay = min(self._delay * 2, _POLL_CEILING)
 

@@ -404,6 +404,64 @@ async def test_a_log_never_created_fails_after_the_wait_without_a_timeout(
     await session.aclose()
 
 
+async def test_the_wait_for_a_missing_log_never_pauses_past_its_cap(
+    fake: FakePlatform, client: MandalaSandboxClient, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(oa, "_LOG_WAIT", 0.3)
+    # A first pause shorter than the cap, and a doubled one that would pass it.
+    monkeypatch.setattr(oa, "_POLL_FIRST", 0.25)
+    pauses: list[float] = []
+    real_sleep = asyncio.sleep
+
+    async def recording_sleep(delay: float, *args: Any) -> Any:
+        if sys._getframe(1).f_code.co_name == "pause":
+            pauses.append(delay)
+        return await real_sleep(delay, *args)
+
+    session = await client.create(manifest=manifest(root))
+    await session.start()
+    fake.log_missing = -1
+    monkeypatch.setattr(oa.asyncio, "sleep", recording_sleep)
+    with pytest.raises(ExecTransportError) as caught:
+        await session.exec("sleep 30")
+    monkeypatch.setattr(oa.asyncio, "sleep", real_sleep)
+    assert caught.value.context["code"] == "output_unavailable"
+    assert len(pauses) >= 2
+    # Every pause after the first refusal fits in what is left of the wait.
+    assert sum(pauses) <= 0.3 + 1e-6
+    fake.log_missing = 0
+    await session.aclose()
+
+
+async def test_a_log_that_cannot_be_opened_after_a_page_was_read_fails_in_that_round(
+    fake: FakePlatform, client: MandalaSandboxClient, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(oa, "_READ_LIMIT", 2)
+    session = await client.create(manifest=manifest(root))
+    await session.start()
+
+    def state_reads() -> int:
+        return sum(
+            1
+            for r in fake.calls("GET")
+            if "/executions/" in r.url.path and not r.url.path.endswith("/output")
+        )
+
+    states, outputs = state_reads(), len(fake.calls("GET", "/output"))
+    # The first page is served with more to read; the next cannot be opened.
+    fake.output_waits_for = 6
+    fake.log_missing_past = 0
+    with pytest.raises(ExecTransportError) as caught:
+        await session.exec("printf abcdef; sleep 30")
+    assert caught.value.context["code"] == "output_unavailable"
+    # One round: one state read, the served page and the refused one.
+    assert state_reads() - states == 1
+    assert len(fake.calls("GET", "/output")) - outputs == 2
+    fake.output_waits_for = 0
+    fake.log_missing_past = None
+    await session.aclose()
+
+
 async def test_a_log_that_was_read_and_then_cannot_be_opened_is_not_waited_for(
     fake: FakePlatform, client: MandalaSandboxClient, root: Path
 ) -> None:
