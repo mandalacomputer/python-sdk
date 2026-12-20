@@ -9,6 +9,15 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+### Fixed
+
+- In the OpenAI Agents sandbox, the wait for a command's output log that the
+  computer has not created yet now stays within its 30 second cap: no pause
+  runs past what is left of it, where before the last pause could overrun the
+  cap by up to a second plus another round of reads. A log that cannot be
+  opened after part of the command's output was already read in the same round
+  now fails at once with `ExecTransportError`, instead of after another round.
+
 ## [0.36.1] - 2026-12-20
 
 ### Fixed
