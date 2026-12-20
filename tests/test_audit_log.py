@@ -243,7 +243,7 @@ async def test_paging_follows_the_cursor_with_the_same_filters() -> None:
         ({"action": "computer.\nstart"}, "action must be 1 to 254 printable"),
         ({"actor": 7}, "actor must be a string"),
         ({"since": "2026-12-01T00:00:00"}, "RFC 3339 timestamp with a time zone"),
-        ({"since": datetime(2026, 12, 1)}, "aware datetime"),
+        ({"since": datetime(2026, 12, 1)}, "aware datetime"),  # noqa: DTZ001, RUF100 - naive input under test
         ({"until": "2026-02-30"}, "not a real date"),
         ({"cursor": ""}, "cursor must be the next_cursor"),
     ],

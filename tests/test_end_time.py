@@ -182,7 +182,7 @@ def test_a_time_and_hours_together_are_refused_before_sending() -> None:
 
 def test_a_naive_datetime_is_refused_rather_than_given_a_guessed_zone() -> None:
     with pytest.raises(ValueError, match="aware datetime"):
-        _api.end_time_body(datetime(2026, 11, 1, 12), None)
+        _api.end_time_body(datetime(2026, 11, 1, 12), None)  # noqa: DTZ001, RUF100 - naive input under test
 
 
 @pytest.mark.parametrize("stamp", ["2026-11-01", "2026-11-01T12:00:00", "tomorrow", 1700000000])
