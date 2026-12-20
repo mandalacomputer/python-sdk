@@ -410,25 +410,41 @@ async def test_the_wait_for_a_missing_log_never_pauses_past_its_cap(
     monkeypatch.setattr(oa, "_LOG_WAIT", 0.3)
     # A first pause shorter than the cap, and a doubled one that would pass it.
     monkeypatch.setattr(oa, "_POLL_FIRST", 0.25)
-    pauses: list[float] = []
-    real_sleep = asyncio.sleep
-
-    async def recording_sleep(delay: float, *args: Any) -> Any:
-        if sys._getframe(1).f_code.co_name == "pause":
-            pauses.append(delay)
-        return await real_sleep(delay, *args)
-
     session = await client.create(manifest=manifest(root))
     await session.start()
     fake.log_missing = -1
-    monkeypatch.setattr(oa.asyncio, "sleep", recording_sleep)
-    with pytest.raises(ExecTransportError) as caught:
-        await session.exec("sleep 30")
-    monkeypatch.setattr(oa.asyncio, "sleep", real_sleep)
+
+    # Time is simulated for the command: it stands still except where a sleep
+    # moves it on by exactly what was asked, so a late wakeup cannot change
+    # what is measured.
+    loop = asyncio.get_running_loop()
+    now = loop.time()
+    pauses: list[float] = []
+    real_sleep = asyncio.sleep
+
+    def simulated_time() -> float:
+        return now
+
+    async def simulated_sleep(delay: float, *args: Any) -> Any:
+        nonlocal now
+        if sys._getframe(1).f_code.co_name == "pause":
+            pauses.append(delay)
+        now += max(delay, 0.0)
+        # Still yield, so the fake platform's own work goes on.
+        return await real_sleep(0, *args)
+
+    monkeypatch.setattr(oa.asyncio, "sleep", simulated_sleep)
+    loop.time = simulated_time  # type: ignore[method-assign]
+    try:
+        with pytest.raises(ExecTransportError) as caught:
+            await session.exec("sleep 30")
+    finally:
+        del loop.time
+        monkeypatch.setattr(oa.asyncio, "sleep", real_sleep)
     assert caught.value.context["code"] == "output_unavailable"
-    assert len(pauses) >= 2
-    # Every pause after the first refusal fits in what is left of the wait.
-    assert sum(pauses) <= 0.3 + 1e-6
+    # The first pause, then only what is left of the wait (not a doubled 0.5).
+    assert pauses == pytest.approx([0.25, 0.05])
+    assert sum(pauses) <= 0.3 + 1e-9
     fake.log_missing = 0
     await session.aclose()
 
