@@ -41,6 +41,14 @@ def _b64(data: bytes) -> str:
     return base64.b64encode(data).decode()
 
 
+#: The platform's refusal of an output read whose log cannot be opened, as
+#: right after a command starts.
+LOG_NOT_OPENABLE: dict[str, Any] = {
+    "error": "execution output unavailable: the log cannot be opened yet",
+    "code": "output_unavailable",
+}
+
+
 @dataclass
 class _Job:
     pid: int
@@ -127,6 +135,12 @@ class FakePlatform:
         self.fail: dict[tuple[str, str], tuple[int, dict[str, Any]]] = {}
         #: The same, answered once and then served normally.
         self.fail_once: dict[tuple[str, str], tuple[int, dict[str, Any]]] = {}
+        #: How many output reads to refuse as a log that cannot be opened yet,
+        #: before serving them; ``-1`` refuses every one.
+        self.log_missing = 0
+        #: Wait for a command to finish before answering its state, so the
+        #: state read reports it exited.
+        self.settle_before_state = False
         self.create_status = "running"
         #: Answer like a platform without execution ids: cursor polls only.
         self.legacy_exec = False
@@ -452,6 +466,10 @@ class FakePlatform:
         if job is None:
             return httpx.Response(404, json={"error": "no such execution"})
         if rest[1:] == ["output"]:
+            if self.log_missing:
+                if self.log_missing > 0:
+                    self.log_missing -= 1
+                return httpx.Response(409, json=LOG_NOT_OPENABLE)
             params = request.url.params
             return httpx.Response(
                 200,
@@ -459,6 +477,10 @@ class FakePlatform:
                     int(params["stdout_offset"]), int(params["stderr_offset"]), int(params["limit"])
                 ),
             )
+        if self.settle_before_state:
+            job.proc.wait()
+            for reader in job.readers:
+                reader.join()
         return httpx.Response(200, json=job.metadata(computer_id))
 
     def _start(self, body: dict[str, Any]) -> httpx.Response:

@@ -127,6 +127,7 @@ from ._async_computer import AsyncBackgroundCommand, AsyncComputer
 from ._client import FILE_SIZE_LIMIT
 from ._exceptions import (
     APIError,
+    ConflictError,
     MandalaError,
     NotFoundError,
     RangeNotSatisfiableError,
@@ -165,6 +166,9 @@ _SUBMIT_FLOOR = 2.0
 _READ_LIMIT = 1024 * 1024
 #: How many transient read failures in a row a command survives.
 _POLL_SETBACKS = 5
+#: How long a running command's output log may stay not yet created before
+#: reading it counts as a failure, whatever the command's own timeout.
+_LOG_WAIT = 30.0
 #: How long one kill or cleanup command may take before it is abandoned.
 _CLEANUP_TIMEOUT = 30.0
 
@@ -683,9 +687,20 @@ class MandalaSandboxSession(BaseSandboxSession):
         Each round reads the command's state first and then its output to the
         current end, so an ``exited`` state is followed by a read that has seen
         everything the command printed.
+
+        Right after a command starts, the computer may not have created its
+        output log yet, and the read is refused as a log that cannot be opened.
+        While the state read just before it says ``running`` and no output read
+        has succeeded yet, that is waited for and the same offsets are asked
+        again in a later round — for at most ``_LOG_WAIT`` seconds, and never
+        past the command's own deadline (which ends it as a timeout). The same
+        refusal after the command exited, or once its log has been read, fails
+        as any other refused read does.
         """
         clock = _Clock(argv, timeout, deadline, lambda: self._shut_down)
         stdout, stderr = bytearray(), bytearray()
+        log_seen = False
+        log_wait_since: float | None = None
         while True:
             meta = await clock.read(lambda: self._computer.execution(execution_id))
             if meta.output_unavailable is not None or meta.status == "lost":
@@ -698,21 +713,35 @@ class MandalaSandboxSession(BaseSandboxSession):
                     },
                     retryable=False,
                 )
-            while True:
-                part = await clock.read(
-                    functools.partial(
-                        self._computer.execution_output,
-                        execution_id,
-                        stdout_offset=len(stdout),
-                        stderr_offset=len(stderr),
-                        limit=_READ_LIMIT,
+            # Only a running command's first read may meet a log not created yet.
+            waitable = None if log_seen or meta.status != "running" else _log_not_created
+            try:
+                while True:
+                    part = await clock.read(
+                        functools.partial(
+                            self._computer.execution_output,
+                            execution_id,
+                            stdout_offset=len(stdout),
+                            stderr_offset=len(stderr),
+                            limit=_READ_LIMIT,
+                        ),
+                        not_ready=waitable,
                     )
-                )
-                stdout += part.stdout
-                stderr += part.stderr
-                if not (part.stdout_more or part.stderr_more):
-                    break
+                    log_seen = True
+                    stdout += part.stdout
+                    stderr += part.stderr
+                    if not (part.stdout_more or part.stderr_more):
+                        break
+                    clock.check()
+            except _NotReady as waiting:
+                now = asyncio.get_running_loop().time()
+                if log_wait_since is None:
+                    log_wait_since = now
+                elif now - log_wait_since >= _LOG_WAIT:
+                    _raise_exec_transport(waiting.error, argv)
                 clock.check()
+                await clock.pause()
+                continue
             if meta.status == "exited" and meta.exit_code is not None:
                 return ExecResult(
                     stdout=bytes(stdout), stderr=bytes(stderr), exit_code=meta.exit_code
@@ -2337,8 +2366,18 @@ class _Clock:
         await asyncio.sleep(max(wait, 0.0))
         self._delay = min(self._delay * 2, _POLL_CEILING)
 
-    async def read(self, call: Callable[[], Awaitable[_ReadT]], *, retry: bool = True) -> _ReadT:
-        """One read, bounded by the time left, and asked again while transient."""
+    async def read(
+        self,
+        call: Callable[[], Awaitable[_ReadT]],
+        *,
+        retry: bool = True,
+        not_ready: Callable[[MandalaError], bool] | None = None,
+    ) -> _ReadT:
+        """One read, bounded by the time left, and asked again while transient.
+
+        An error ``not_ready`` accepts is raised as :class:`_NotReady` for the
+        caller to wait on, instead of failing the command here.
+        """
         setbacks = 0
         while True:
             if self._closing():
@@ -2356,6 +2395,8 @@ class _Clock:
                 # finished is still seen to have finished at timeout 0.
                 return await asyncio.wait_for(call(), max(left, _POLL_FIRST))
             except MandalaError as error:
+                if not_ready is not None and not_ready(error):
+                    raise _NotReady(error) from error
                 setbacks += 1
                 if not retry or not is_transient(error) or setbacks > _POLL_SETBACKS:
                     _raise_exec_transport(error, self._argv)
@@ -2367,6 +2408,29 @@ class _Clock:
                 self._delay = min(self._delay * 2, _POLL_CEILING)
             except asyncio.TimeoutError:
                 self.expired()
+
+
+class _NotReady(Exception):
+    """A read refused for something that may not exist yet; ``error`` is the refusal."""
+
+    def __init__(self, error: MandalaError) -> None:
+        super().__init__(str(error))
+        self.error = error
+
+
+def _log_not_created(error: MandalaError) -> bool:
+    """A command's output log that cannot be opened, as opposed to output lost for good.
+
+    Both arrive as a 409 with code ``output_unavailable``; output that is gone
+    for good also names why in the body's own ``output_unavailable`` field.
+    """
+    if not isinstance(error, ConflictError) or error.code != "output_unavailable":
+        return False
+    body = error.body
+    if not isinstance(body, dict):
+        return False
+    lost = body.get("output_unavailable")
+    return lost is None or (isinstance(lost, str) and not lost.strip())
 
 
 class _Reaper:

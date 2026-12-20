@@ -39,7 +39,7 @@ from agents.sandbox.errors import (
 from agents.sandbox.session import BaseSandboxClientOptions, SandboxSessionState
 from agents.sandbox.snapshot import LocalSnapshot, LocalSnapshotSpec
 from agents.testing import ScriptedModel, assistant_message, function_call
-from tests.openai_agents_fake import FakePlatform
+from tests.openai_agents_fake import LOG_NOT_OPENABLE, FakePlatform
 
 import mandala_computer.openai_agents as oa
 from mandala_computer import MandalaError
@@ -318,6 +318,109 @@ async def test_a_transient_read_failure_is_asked_again_at_the_same_offsets(
     reads = [r.url.params for r in fake.calls("GET", "/output")[before:]]
     # The failed read and its retry asked for the same bytes.
     assert reads[0]["stdout_offset"] == reads[1]["stdout_offset"] == "0"
+    await session.aclose()
+
+
+async def test_a_running_commands_log_not_created_yet_is_waited_for(
+    fake: FakePlatform, client: MandalaSandboxClient, root: Path
+) -> None:
+    session = await client.create(manifest=manifest(root))
+    await session.start()
+    fake.log_missing = 2
+    before = len(fake.calls("GET", "/output"))
+    result = await session.exec("sleep 0.5; printf ok; exit 2")
+    assert result.exit_code == 2 and result.stdout == b"ok"
+    reads = [r.url.params for r in fake.calls("GET", "/output")[before:]]
+    # The two refused reads and the first served one asked for the same bytes.
+    assert [r["stdout_offset"] for r in reads[:3]] == ["0", "0", "0"]
+    await session.aclose()
+
+
+async def test_output_lost_for_good_is_not_waited_for(
+    fake: FakePlatform, client: MandalaSandboxClient, root: Path
+) -> None:
+    session = await client.create(manifest=manifest(root))
+    await session.start()
+    fake.fail[("GET", "output")] = (
+        409,
+        {**LOG_NOT_OPENABLE, "output_unavailable": "restarted"},
+    )
+    before = len(fake.calls("GET", "/output"))
+    with pytest.raises(ExecTransportError) as caught:
+        await session.exec("sleep 30")
+    assert caught.value.context["code"] == "output_unavailable"
+    assert len(fake.calls("GET", "/output")) - before == 1
+    fake.fail.clear()
+    await session.aclose()
+
+
+async def test_a_missing_log_after_the_command_exited_is_not_waited_for(
+    fake: FakePlatform, client: MandalaSandboxClient, root: Path
+) -> None:
+    session = await client.create(manifest=manifest(root))
+    await session.start()
+    fake.settle_before_state = True
+    fake.log_missing = -1
+    before = len(fake.calls("GET", "/output"))
+    with pytest.raises(ExecTransportError) as caught:
+        await session.exec("printf ok")
+    assert caught.value.context["code"] == "output_unavailable"
+    assert len(fake.calls("GET", "/output")) - before == 1
+    fake.log_missing = 0
+    fake.settle_before_state = False
+    await session.aclose()
+
+
+async def test_a_log_never_created_ends_at_the_commands_timeout(
+    fake: FakePlatform, client: MandalaSandboxClient, root: Path
+) -> None:
+    session = await client.create(manifest=manifest(root))
+    await session.start()
+    next_pid = 1000 + len(fake.jobs)
+    fake.log_missing = -1
+    started = asyncio.get_running_loop().time()
+    with pytest.raises(ExecTimeoutError):
+        await session.exec("sleep 30", timeout=0.5)
+    assert asyncio.get_running_loop().time() - started < 5
+    assert fake.jobs[next_pid].killed
+    fake.log_missing = 0
+    await session.aclose()
+
+
+async def test_a_log_never_created_fails_after_the_wait_without_a_timeout(
+    fake: FakePlatform, client: MandalaSandboxClient, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(oa, "_LOG_WAIT", 0.3)
+    session = await client.create(manifest=manifest(root))
+    await session.start()
+    next_pid = 1000 + len(fake.jobs)
+    fake.log_missing = -1
+    with pytest.raises(ExecTransportError) as caught:
+        await session.exec("sleep 30")
+    assert caught.value.context["code"] == "output_unavailable"
+    assert len(fake.calls("GET", "/output")) > 1
+    assert fake.jobs[next_pid].killed
+    fake.log_missing = 0
+    await session.aclose()
+
+
+async def test_a_log_that_was_read_and_then_cannot_be_opened_is_not_waited_for(
+    fake: FakePlatform, client: MandalaSandboxClient, root: Path
+) -> None:
+    session = await client.create(manifest=manifest(root))
+    await session.start()
+    before = len(fake.calls("GET", "/output"))
+    task = asyncio.ensure_future(session.exec("printf early; sleep 30"))
+    while len(fake.calls("GET", "/output")) - before < 1:
+        await asyncio.sleep(0.01)
+    fake.log_missing = -1
+    refused_from = len(fake.calls("GET", "/output"))
+    with pytest.raises(ExecTransportError) as caught:
+        await task
+    assert caught.value.context["code"] == "output_unavailable"
+    # Refused once, and not asked again.
+    assert len(fake.calls("GET", "/output")) - refused_from == 1
+    fake.log_missing = 0
     await session.aclose()
 
 
