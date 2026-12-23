@@ -1649,3 +1649,48 @@ def test_ssh_config_json_without_write(env: Path, capsys: pytest.CaptureFixture[
     assert printed["path"] is None
     assert printed["changed"] is None
     assert "Host vm-9\n" in printed["config"]
+
+
+# --- a macOS computer -----------------------------------------------------
+
+MAC = {"id": "vm-9", "name": "mac", "status": "running", "os": "macos"}
+MAC_ACCESS = {
+    **OFF,
+    "available": False,
+    "pending": False,
+    "key_count": 0,
+    "keys_pushed": 0,
+    "error": "SSH is not supported on macOS computers.",
+}
+
+
+@pytest.mark.parametrize(
+    ("argv", "after"),
+    [
+        (
+            ["ssh", "mac"],
+            ', or use "mandala-py terminal mac" for a shell without a key',
+        ),
+        (["ssh", "--setup", "mac"], ""),
+    ],
+)
+@respx.mock
+def test_ssh_to_a_macos_computer_does_not_advise_a_new_one(
+    pub: Path, execs: list[list[str]], argv: list[str], after: str
+) -> None:
+    respx.get(f"{BASE}/computers").mock(return_value=httpx.Response(200, json=[MAC]))
+    respx.get(f"{BASE}/computers/vm-9/ssh").mock(return_value=httpx.Response(200, json=MAC_ACCESS))
+    with pytest.raises(SystemExit) as caught:
+        _cli.main(argv)
+    assert caught.value.code == (f"mandala-py: mac runs macOS, which does not support SSH{after}")
+    assert execs == []
+
+
+@respx.mock
+def test_ssh_access_says_once_that_macos_has_no_ssh(capsys: pytest.CaptureFixture[str]) -> None:
+    respx.get(f"{BASE}/computers").mock(return_value=httpx.Response(200, json=[MAC]))
+    respx.get(f"{BASE}/computers/vm-9/ssh").mock(return_value=httpx.Response(200, json=MAC_ACCESS))
+    assert _cli.main(["ssh-access", "mac"]) == 0
+    assert capsys.readouterr().out == (
+        "SSH is off for mac\n  mac runs macOS, which does not support SSH\n"
+    )

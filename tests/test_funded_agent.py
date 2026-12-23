@@ -368,15 +368,66 @@ def test_a_402_without_a_top_up_link_stays_the_model_provider(
 
 
 @respx.mock
-def test_a_402_at_stream_open_without_a_link_is_not_the_plan_either(
+def test_a_relayed_402_at_stream_open_is_the_model_provider_too(
     computer: mc.Computer,
 ) -> None:
-    """Nothing on the agent routes is the Mandala plan, the stream's opening
-    included."""
-    respx.post(AGENT).mock(httpx.Response(402, json={"error": "payment required"}))
+    respx.post(AGENT).mock(httpx.Response(402, json={"error": "model API: payment required"}))
     with pytest.raises(mc.ModelProviderError) as error:
         computer.agent("go", model_key=KEY)
     assert not isinstance(error.value, mc.PlanLimitError)
+
+
+PLAN_REFUSAL = "Your plan allows 2 running computers"
+
+
+@respx.mock
+async def test_an_unprefixed_402_on_a_run_with_your_key_stays_the_plan(
+    computer: mc.Computer,
+) -> None:
+    """The plan refusing to resume a computer suspended during an OpenAI run:
+    the platform's own refusal, so the model account is not what to fix."""
+    body = {"error": PLAN_REFUSAL, "usage": {}, "steps_taken": [{"n": 1}]}
+    failed = stream(frame("error", {"error": PLAN_REFUSAL, "status": 402, "steps": [{"n": 1}]}))
+    respx.post(AGENT).mock(side_effect=[httpx.Response(402, json=body), failed] * 2)
+    caught = []
+    with pytest.raises(mc.PlanLimitError, match=PLAN_REFUSAL) as error:
+        computer.agent_once("go", model_key=KEY)
+    caught.append(error.value)
+    with pytest.raises(mc.PlanLimitError, match=PLAN_REFUSAL) as error:
+        computer.agent("go", model_key=KEY)
+    caught.append(error.value)
+    async with mc.AsyncClient("gck_test", base_url=BASE) as client:
+        c = mc.AsyncComputer(client._t, COMPUTER)
+        with pytest.raises(mc.PlanLimitError, match=PLAN_REFUSAL) as error:
+            await c.agent_once("go", model_key=KEY)
+        caught.append(error.value)
+        with pytest.raises(mc.PlanLimitError, match=PLAN_REFUSAL) as error:
+            await c.agent("go", model_key=KEY)
+        caught.append(error.value)
+    for raised in caught:
+        assert raised.agent is not None and len(raised.agent.steps) == 1
+        assert mc.is_transient(raised) is False
+
+
+@pytest.mark.parametrize("status", [400, 409])
+@pytest.mark.parametrize("reason", ["contention", "starting"])
+@pytest.mark.parametrize(("steps", "transient"), [([{"n": 1}], False), ([], True)])
+@respx.mock
+async def test_a_clearing_refusal_is_not_transient_once_the_run_took_a_step(
+    computer: mc.Computer, status: int, reason: str, steps: list[Any], transient: bool
+) -> None:
+    """The refusal clears, but the steps are on the desktop: sending the prompt
+    again would repeat them."""
+    body = {"error": "the guest agent is busy", "reason": reason, "steps_taken": steps}
+    respx.post(AGENT).mock(httpx.Response(status, json=body))
+    with pytest.raises(mc.APIError) as error:
+        computer.agent_once("go", model_key=KEY)
+    assert error.value.reason == reason
+    assert mc.is_transient(error.value) is transient
+    async with mc.AsyncClient("gck_test", base_url=BASE) as client:
+        with pytest.raises(mc.APIError) as error:
+            await mc.AsyncComputer(client._t, COMPUTER).agent_once("go", model_key=KEY)
+    assert mc.is_transient(error.value) is transient
 
 
 @respx.mock

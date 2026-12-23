@@ -1021,7 +1021,14 @@ class Snapshots:
 
         A platform that cannot answer early, or that predates the early answer,
         answers ``200`` with the restore already finished (on Linux and
-        Windows); this returns at once, polling nothing, exactly as before.
+        Windows); this returns at once, polling nothing, exactly as before. So
+        does the restore of a DISK snapshot onto a Linux computer that holds
+        secrets: the request is held open until the restore has finished. With
+        ``wait=True`` the request is given ``timeout`` seconds too. With
+        ``wait=False`` it can outlast the client's own timeout and raise
+        :class:`~mandala_computer.RequestTimeoutError` while the restore
+        carries on. After that error, retry only with
+        ``idempotency_key=err.idempotency_key``.
 
         On a macOS computer the platform answers ``200`` once the restored disk
         is in place and its boot has been started, not finished. The computer
@@ -1079,7 +1086,13 @@ class Snapshots:
         sent = _api.restore_headers(idempotency_key)
         key = sent[_api.IDEMPOTENCY_KEY_HEADER]
         ack = LifecycleAck.from_response(
-            self._t.request("POST", _api.snapshot_action(snapshot_id, "restore"), headers=sent)
+            self._t.request(
+                "POST",
+                _api.snapshot_action(snapshot_id, "restore"),
+                headers=sent,
+                # Some restores are answered only once they have finished.
+                timeout=timeout if wait else None,
+            )
         )
         if not (wait and ack.accepted):
             return ack

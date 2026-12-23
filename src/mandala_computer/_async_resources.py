@@ -782,8 +782,11 @@ class AsyncSnapshots:
         status while ``starting``, about five minutes; an
         accepted ``202`` is waited on with :meth:`AsyncOperations.wait`,
         raising :class:`~mandala_computer.OperationFailedError` if the restore
-        failed), and a ``200`` returned at once. ``wait=False`` returns the
-        answer as soon as it lands; its
+        failed), and a ``200`` returned at once. A DISK snapshot restored onto
+        a Linux computer that holds secrets is answered only once the restore
+        has finished, which with ``wait=False`` can raise
+        :class:`~mandala_computer.RequestTimeoutError` while the restore
+        carries on. ``wait=False`` returns the answer as soon as it lands; its
         :attr:`~mandala_computer.LifecycleAck.accepted` says whether the
         restore was still running then, for
         ``await client.operations.wait(ack.operation_id)``. A ``202`` with no
@@ -801,7 +804,11 @@ class AsyncSnapshots:
         key = sent[_api.IDEMPOTENCY_KEY_HEADER]
         ack = LifecycleAck.from_response(
             await self._t.request(
-                "POST", _api.snapshot_action(snapshot_id, "restore"), headers=sent
+                "POST",
+                _api.snapshot_action(snapshot_id, "restore"),
+                headers=sent,
+                # Some restores are answered only once they have finished.
+                timeout=timeout if wait else None,
             )
         )
         if not (wait and ack.accepted):

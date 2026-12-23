@@ -541,6 +541,30 @@ def test_restore_accepted_with_no_operation_without_waiting_returns_the_ack() ->
 
 
 @respx.mock
+async def test_restore_gives_its_own_timeout_to_the_request_it_waits_on() -> None:
+    """A disk snapshot restored onto a Linux computer that holds secrets is
+    answered only once it has finished, past the client's 60 seconds."""
+    route = respx.post(RESTORE_URL).mock(return_value=httpx.Response(200, json=COMPUTER))
+
+    def read() -> float:
+        return route.calls.last.request.extensions["timeout"]["read"]
+
+    client().snapshots.restore("snap-1")
+    assert read() == 2700
+    client().snapshots.restore("snap-1", timeout=90)
+    assert read() == 90
+    # Only ever widened, and not at all for a caller who does not wait.
+    client().snapshots.restore("snap-1", timeout=1)
+    assert read() == 60
+    client().snapshots.restore("snap-1", wait=False)
+    assert read() == 60
+    await aclient().snapshots.restore("snap-1")
+    assert read() == 2700
+    await aclient().snapshots.restore("snap-1", wait=False)
+    assert read() == 60
+
+
+@respx.mock
 def test_restore_wait_timeout_carries_the_key_and_a_retry_resends_it() -> None:
     route = respx.post(RESTORE_URL).mock(return_value=accepted())
     respx.get(f"{BASE}/operations/{OP_ID}").mock(

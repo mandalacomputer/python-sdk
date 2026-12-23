@@ -113,15 +113,34 @@ def test_an_unread_context_says_why_and_the_action_still_happened(
     )
 
 
+#: What a macOS computer comes back with: its answer has neither key.
+NOT_READ = mc.InputContext(
+    windows=None, focused=None, error="the platform sent no context for this computer"
+)
+
+
 @pytest.mark.parametrize(("action", "method", "args", "kwargs"), ACTIONS)
 @respx.mock
-def test_an_answer_with_neither_is_refused(
+async def test_an_answer_with_neither_returns_a_context_that_was_not_read(
     action: str, method: str, args: tuple[Any, ...], kwargs: dict[str, Any]
 ) -> None:
+    """A macOS computer's answer. The action was carried out, so raising would
+    send a caller to repeat it."""
     respx.post(INPUT).mock(return_value=httpx.Response(200, json={"ok": True}))
     call: Callable[..., Any] = getattr(_computer(), method)
-    with pytest.raises(mc.MandalaError, match="neither context nor context_error"):
-        call(*args, **kwargs, context=True)
+    assert call(*args, **kwargs, context=True) == NOT_READ
+    acall: Callable[..., Awaitable[Any]] = getattr(_async_computer(), method)
+    assert await acall(*args, **kwargs, context=True) == NOT_READ
+
+
+@respx.mock
+async def test_typing_keeps_its_mechanism_when_no_context_was_sent() -> None:
+    respx.post(INPUT).mock(
+        return_value=httpx.Response(200, json={"ok": True, "mechanism": "physical"})
+    )
+    want = mc.TypeResult(mechanism="physical", context=NOT_READ)
+    assert _computer().type("hi", context=True) == want
+    assert await _async_computer().type("hi", context=True) == want
 
 
 @pytest.mark.parametrize(

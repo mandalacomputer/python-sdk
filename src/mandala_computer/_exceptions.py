@@ -259,10 +259,10 @@ def top_up_link(value: object, base_url: str | None) -> str | None:
 class APIError(MandalaError):
     """The API returned an unsuccessful response."""
 
-    #: Set only by ``_agent_route_error`` in ``_computer``, on a 429 that ended
-    #: an agent run after that run had already taken steps on the desktop —
-    #: the model API's, relayed, or a funded run's provider failure. :func:`is_transient` reads it and answers ``False``: sending
-    #: the prompt again would repeat those steps. Private, and a mark rather than
+    #: Set only by ``_agent_route_error`` in ``_computer``, on any failure that
+    #: ended an agent run after that run had already taken a step on the desktop.
+    #: :func:`is_transient` reads it and answers ``False``: sending the prompt
+    #: again would repeat those steps. Private, and a mark rather than
     #: a second copy of the rule, so the route that knows the run and the
     #: predicate that answers for it cannot come to disagree (OPL-5446).
     _after_agent_steps: bool = False
@@ -458,12 +458,14 @@ class PlanLimitError(APIError):
     delete snapshots or computers, or choose a larger plan. None clears by
     sending it again.
 
-    Not raised by the agent routes (:meth:`~mandala_computer.Computer.agent`,
+    On the agent routes (:meth:`~mandala_computer.Computer.agent`,
     :meth:`~mandala_computer.Computer.agent_stream`,
-    :meth:`~mandala_computer.Computer.agent_once`): a 402 there is either the
-    account's AI credits running short for a funded run, which arrives as
-    :class:`InsufficientCreditsError`, or the model provider's own billing refusal
-    on your ``model_key``, which arrives as :class:`ModelProviderError`.
+    :meth:`~mandala_computer.Computer.agent_once`) this is raised only for
+    an OpenAI run whose computer was suspended during the run, when your plan or
+    pay-as-you-go balance does not allow it to resume. The account's AI credits
+    running short for a funded run arrives as :class:`InsufficientCreditsError`,
+    and the model provider's own billing refusal on your ``model_key``, whose
+    message starts with ``model API: ``, as :class:`ModelProviderError`.
     """
 
 
@@ -627,16 +629,16 @@ class ModelProviderError(APIError):
 
     Raised by :meth:`~mandala_computer.Computer.agent` and
     :meth:`~mandala_computer.Computer.agent_once` (and their async twins) for a
-    402 that carries no ``top_up_url``, which on the agent routes is never the
-    Mandala plan: it is the model API's own ``billing_error``, relayed as it
-    came, and it means the account behind your ``model_key`` has a billing
-    problem. A 402 that does carry ``top_up_url`` is the account's AI credits
-    for a funded run, and is :class:`InsufficientCreditsError` instead. Nothing
-    inside an agent run consults the plan; the platform's own mid-run recheck
-    answers only 401 or 403 with reason ``revoked``.
+    402 whose message starts with ``model API: ``: it is the model provider's
+    billing refusal, and it means the account behind your ``model_key`` has a
+    billing problem. A 402 that carries ``top_up_url`` is the account's AI
+    credits for a funded run, and is :class:`InsufficientCreditsError` instead.
+    A 402 with neither, on an OpenAI run, is your Mandala plan or pay-as-you-go
+    balance refusing to resume a computer that was suspended during the run,
+    and is :class:`PlanLimitError`.
 
     Raised as well for a 404 or a 413 the model API answered, which the platform
-    relays with its message prefixed ``model API: ``. A 404 there is usually a
+    relays with the same prefix. A 404 there is usually a
     ``model`` name the provider does not know, and a 413 a request the provider
     found too large; neither is a missing computer or a transfer to page. The
     platform's own 404 and 413 on these routes carry no prefix and stay
@@ -1457,13 +1459,7 @@ def is_transient(err: BaseException) -> bool:
       unclassified 409s are decisions about the request (a public URL label
       taken, a plan's limit reached, a duplicate SSH key) that answer the same
       way forever
-    * :class:`RateLimitError` — a cadence, and the response usually says how long.
-      Minus one: a 429 that ended an agent run (the model API's, relayed with
-      the prefix ``model API: ``, or a funded run's provider failure) after the
-      run had already taken steps. Those steps are on the desktop, and sending the same prompt again
-      repeats them. Read :attr:`~MandalaError.agent` before running again. The
-      same relayed 429 before any step is still ``True``: nothing ran, and the
-      platform's own 429 on those routes is unchanged.
+    * :class:`RateLimitError` — a cadence, and the response usually says how long
     * :class:`UnavailableError` ON A READ — a hypervisor briefly out of reach.
       A 503 answering a CHANGE is not in the set: the platform documents that a
       change answered 503 may or may not have happened, since a failure after
@@ -1496,6 +1492,12 @@ def is_transient(err: BaseException) -> bool:
       must be at the top of the body, on an answer not reached through a
       redirect.
     * :class:`ConnectionError` — the request never left
+
+    ``False`` whatever the status or ``reason`` for any failure that ends an
+    agent run after it has taken a step: the steps are on the desktop, and
+    sending the same prompt again repeats them. Read
+    :attr:`~MandalaError.agent` before running again. The same failure before
+    any step keeps its answer: nothing ran.
 
     One 409 used to escape that first bullet, and this predicate could not be
     made to see it: a clipboard read or write against a computer that is stopped
@@ -1549,8 +1551,8 @@ def is_transient(err: BaseException) -> bool:
     # again repeats them, whatever the status of what stopped it.
     if isinstance(err, InputBatchError):
         return False
-    # A relayed model 429 on an agent run that had already acted: the wait is
-    # the model provider's, but replaying the prompt repeats the steps it took.
+    # A failure that ended an agent run which had already acted: replaying the
+    # prompt repeats the steps it took, whatever the status or reason.
     if isinstance(err, APIError) and err._after_agent_steps:
         return False
     # An input batch refused with a body that could not be read: actions may

@@ -4524,24 +4524,23 @@ def test_the_capture_post_is_back_on_the_ordinary_budget(client: mc.Client) -> N
 def test_the_capture_siblings_stay_on_the_default(client: mc.Client) -> None:
     """Only the capture was ever slow, and now not even it holds a request.
 
-    Clone is copy-on-write, restore is a disk swap and delete is a row: 0.1s,
-    2.4s and 0.7s measured on the same fleet as the 120s capture. They were
-    never widened; this pins that they were not quietly widened on the way
-    past either.
+    Clone is copy-on-write and delete is a row: 0.1s and 0.7s measured on the
+    same fleet as the 120s capture. They were never widened; this pins that
+    they were not quietly widened on the way past either. Restore is widened on
+    purpose, because some restores are answered only once they have finished:
+    see test_operations.py.
     """
     clone = respx.post(f"{BASE}/snapshots/snap-1/clone").mock(
         httpx.Response(200, json={"id": "vm-2", "status": "running"})
     )
-    restore = respx.post(f"{BASE}/snapshots/snap-1/restore").mock(httpx.Response(204))
     delete = respx.delete(f"{BASE}/snapshots/snap-1").mock(httpx.Response(204))
 
     client.snapshots.clone("snap-1")
-    client.snapshots.restore("snap-1")
     # `wait=False`, because the wait is not the request: OPL-4576 put a poll
     # loop after this DELETE, and what this pins is that the DELETE itself was
     # not widened to cover a deletion it no longer holds open.
     client.snapshots.delete("snap-1", wait=False)
-    for route in (clone, restore, delete):
+    for route in (clone, delete):
         assert route.calls.last.request.extensions["timeout"]["read"] == mc._client.DEFAULT_TIMEOUT
 
 
