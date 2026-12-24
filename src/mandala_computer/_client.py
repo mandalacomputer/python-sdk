@@ -124,15 +124,10 @@ FILE_PART_SIZE = 8 * 1024 * 1024
 #: It also matches :meth:`Builds.wait`'s default, this SDK's existing figure for
 #: how long a platform-side image operation takes.
 #:
-#: What it is worth is now different in kind. As a request budget it bought
-#: nothing past the first two minutes on ``app.mandala.computer``, because the
-#: proxy in front of it gives up there whatever the client's deadline says
-#: (OPL-4563) — a 2.43 GB capture of a computer that had been used for a test
-#: run arrived as :class:`~mandala_computer.GatewayTimeoutError` at ~125s, where
-#: the same template freshly booted captures 1.88 GB in 92-124s and succeeds.
-#: A proxy has nothing to abandon here: each poll is a listing that answers in
-#: milliseconds, and the wait is made of many short requests rather than one
-#: long one. So the full half-hour is reachable now, on every deployment.
+#: It is a wait and not a request budget (OPL-4563). A proxy on the way has
+#: nothing to abandon: each poll is a listing that answers in milliseconds, and
+#: the wait is made of many short requests rather than one long one. So the full
+#: half-hour is reachable, whatever sits between the caller and the platform.
 #:
 #: Measured captures for scale: 119.3s, 119.6s and 123.6s on the smallest disk
 #: this platform will take. The 60s default abandoned every one of them, which
@@ -232,9 +227,9 @@ _STATUS_ERRORS = {
     503: UnavailableError,
     # Neither of these is the platform's answer. Both are a hop in front of it
     # saying it waited long enough — 504 from an ordinary proxy, 524 from
-    # Cloudflare, which is what serves app.mandala.computer. Same class because
-    # they are the same event to a caller, and because which one arrives depends
-    # on which hop gave up first rather than on anything they did.
+    # Cloudflare. Same class because they are the same event to a caller, and
+    # because which one arrives depends on which hop gave up first rather than
+    # on anything they did.
     504: GatewayTimeoutError,
     524: GatewayTimeoutError,
     # The rest of what an edge answers on its own, and the opposite event to the
@@ -263,12 +258,11 @@ _STATUS_ERRORS = {
 #: name the failure, its own words are better than these and are kept; see
 #: :meth:`_error`.
 #:
-#: Measured against ``app.mandala.computer`` on 2026-08-20: Cloudflare
-#: content-negotiates its error page, and every request from this client asks
-#: for JSON, so the body arrived **empty** and ``str(e)`` read ``HTTP 524`` — a
-#: caller with nowhere to go, which is where the ceiling below cost real
-#: debugging time. Stated as a measurement rather than a rule, because it is a
-#: property of an edge this SDK does not own: a proxy that answers 5xx with a
+#: Measured on 2026-08-20: Cloudflare content-negotiates its error page, and
+#: every request from this client asks for JSON, so the body arrived **empty**
+#: and ``str(e)`` read ``HTTP 524`` — a caller with nowhere to go. Stated as a
+#: measurement rather than a rule, because it is a property of a proxy this SDK
+#: does not own: one that answers 5xx with a
 #: structured body instead (RFC 9457 names its fields ``title`` and ``detail``,
 #: not ``error``) still lands here, which is safe — a proxy's account of the
 #: platform is not the platform's, and ``e.body`` keeps it either way.
@@ -281,12 +275,10 @@ GATEWAY_TIMEOUT_MESSAGE = (
     "a proxy in front of the platform gave up waiting for it to answer. Nothing "
     "was cancelled: the platform never saw this deadline, so any work the "
     "request had already started carries on. Most often that is a foreground "
-    "exec(), which ends this way after about two minutes however long a timeout "
-    "it was given — the ceiling belongs to the proxy, not to the platform or to "
-    "this client, so raising the timeout cannot buy time from it and start_exec() "
-    "is the way to run something slower. After one of those, the next call on "
-    "that computer may report the guest agent as busy with the command that "
-    "outlived the request"
+    "exec(), which sends nothing until the command ends; on a Linux computer, "
+    "start_exec() is the way to run something slower. After one of those, the "
+    "next call on that computer may report the guest agent as busy with the "
+    "command that outlived the request"
 )
 
 #: What a caller is told when a proxy could not reach the platform at all.

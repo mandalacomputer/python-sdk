@@ -782,13 +782,12 @@ class GatewayTimeoutError(APIError):
     :attr:`~MandalaError.agent`.
 
     The ceiling this reports is not the SDK's and not ``timeout``\'s: it belongs
-    to whatever sits between the caller and the platform, and it is reached at
-    the same place however long the call asked to wait. Against
-    ``app.mandala.computer`` that is about two minutes, so a foreground
-    :meth:`~mandala_computer.Computer.exec` of a slower command always ends
-    here. :meth:`~mandala_computer.Computer.start_exec` is the way to run one:
-    it answers as soon as the command has started and is polled afterwards, so
-    no request is ever held open for the length of the work.
+    to whatever sits between the caller and the platform, and a proxy's limit is
+    its own. A foreground :meth:`~mandala_computer.Computer.exec` sends nothing
+    until its command ends, so a slow one can meet it. On a Linux computer,
+    :meth:`~mandala_computer.Computer.start_exec` is the way to run one: it
+    answers as soon as the command has started and is polled afterwards, so no
+    request is ever held open for the length of the work.
 
     Where the abandoned request was an ``exec``, the command keeps running, which
     is why the next call on that computer often raises :class:`ConflictError` —
@@ -1748,7 +1747,9 @@ def suspend_not_started(err: BaseException) -> bool:
     session even when a later suspend is refused this way.
 
     ``False`` means the field is absent, and then this call may have saved a
-    session. Whatever this returns, read the computer
+    session. The exception is a 507 with ``code`` ``insufficient_storage``
+    (macOS only): it carries no field, but nothing was paused or saved; send it
+    again later under a new key. Whatever this returns, read the computer
     (:meth:`~mandala_computer.Computer.refresh`) before
     :meth:`~mandala_computer.Computer.stop`,
     :meth:`~mandala_computer.Computer.restart` or any other destructive

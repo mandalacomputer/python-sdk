@@ -327,17 +327,23 @@ class AsyncComputers:
         changing it needs a new one, and there is no method that resizes a
         computer's display. Pick it deliberately if a model is going to drive
         this desktop — computer-use accuracy is resolution-sensitive, and every
-        coordinate the model produces is in this space.
+        coordinate the model produces is in this space. On a macOS computer the
+        screen size is fixed: leave ``resolution`` out (a plain size is ignored,
+        one with a depth is a 400), and read :attr:`Computer.resolution` once it
+        is running, because the create answer carries a placeholder.
 
         ``secrets`` binds secrets from the account (Settings → Credentials →
         Secrets), each a :class:`~mandala_computer.SecretBindingArgs` delivered
         into the desktop session each time the computer starts: as an
-        environment variable (``env``) or as a file under
-        ``/run/mandala-secrets/user/files`` (``file``). Linux only, and only on
-        a template whose image can receive them. At most 32, at most 8 of them
-        as files, and no secret, variable or file name twice; a list the
-        platform would refuse raises :class:`ValueError` before any request is
-        made. Omitted, no ``secrets`` key is sent.
+        environment variable (``env``) or as a file (``file``) under
+        ``/run/mandala-secrets/user/files``, or on macOS
+        ``/var/run/mandala-secrets/files``. Linux and macOS only (a Windows
+        computer is refused with a 400 before anything is created), and only on
+        a template whose image can receive them. On macOS the values arrive once
+        the desktop is up, in every new zsh shell and ``exec``. At most 32, at
+        most 8 of them as files, and no secret, variable or file name twice; a
+        list the platform would refuse raises :class:`ValueError` before any
+        request is made. Omitted, no ``secrets`` key is sent.
 
         ``browser_proxy`` sends the computer's browsers — Chromium, Chrome and
         Firefox, nothing else on it — through a proxy, a
@@ -396,7 +402,8 @@ class AsyncComputers:
         hours from now.
 
         Returns as soon as the API does — the machine is starting, not ready.
-        Follow with :meth:`AsyncComputer.wait_for_guest`.
+        Follow with :meth:`AsyncComputer.wait_for_guest`, with ``timeout=300``
+        for a macOS computer, whose boot can take about five minutes.
 
         A create that builds a computer which then will not boot is *not* an
         error: it returns the computer, stopped, with
@@ -499,6 +506,8 @@ class AsyncComputers:
         and desktop waits share the remaining time, and
         elapsed start work consumes it too. Create and start retain their usual
         transport deadlines: this is not a total wall-clock limit on launch.
+        A macOS computer's create answers once its boot has started, and the
+        boot can take about five minutes: pass ``timeout=300``.
         ``poll`` is the delay in seconds between polls in every stage, and the
         ceiling for the secrets, browser proxy, egress proxy and desktop stages,
         which poll 0.25s after their first read and double from there (the
@@ -593,6 +602,7 @@ class AsyncComputers:
             # attempt's, so nothing is read from it until a fresh read.
             stale = replayed
             start_admitted = not stale and _launch_start_admitted(computer.raw)
+            booting = False
             delay = 0.0
             while True:
                 if not stale:
@@ -606,6 +616,7 @@ class AsyncComputers:
                     status = computer.raw.get("status")
                     if isinstance(status, str) and status in ("running", "stopped", "suspended"):
                         break
+                    booting = computer._macos_booting()
                 # Immediate transports may never yield; zero-delay polls must still do so.
                 await asyncio.sleep(min(delay, remaining()))
                 try:
@@ -650,6 +661,12 @@ class AsyncComputers:
                     raise _api.end_time_not_started(computer.id, computer.status)
                 remaining()
                 await computer.start()
+            elif start:
+                # The loop above read this boot, so the waits below cannot tell
+                # that it ended.
+                failure = computer._macos_boot_failure(booting)
+                if failure is not None:
+                    raise failure
             await computer.wait_until_running(timeout=remaining(), poll=poll)
             await computer.wait_for_guest(timeout=remaining(), poll=poll)
             # The sync twin says why: a bound computer's guest answers seconds
@@ -779,7 +796,7 @@ class AsyncSnapshots:
         The async twin of :meth:`~mandala_computer.Snapshots.restore`, with the
         same rules: done when this returns with the default ``wait=True`` (on
         a macOS computer, once its boot has started, not finished: poll its
-        status while ``starting``, about five minutes; an
+        status while ``building``, about five minutes; an
         accepted ``202`` is waited on with :meth:`AsyncOperations.wait`,
         raising :class:`~mandala_computer.OperationFailedError` if the restore
         failed), and a ``200`` returned at once. A DISK snapshot restored onto
@@ -905,7 +922,7 @@ class AsyncSnapshots:
         Detaching those dependents, committing the index and walking both the
         local files and the bucket objects scales with the chain and with how
         much is stored — the same length that took the capture off its request
-        in OPL-4562, and longer than an HTTP request survives.
+        in OPL-4562, and longer than one HTTP request should be held open.
 
         WHAT IS POLLED IS THE ROW'S ABSENCE. There is no state that means
         deleted: the snapshot no longer being listed is the deletion having
@@ -937,7 +954,11 @@ class AsyncSnapshots:
         before — 404 for no such snapshot,
         :class:`~mandala_computer.ConflictError` for a capture reading through
         it, for a clone or a migration holding it, and for a deletion of this id
-        already running. A 202 means the deletion started.
+        already running. And :class:`~mandala_computer.UnavailableError` (503)
+        when a host that holds, or may hold, a copy of the snapshot does not
+        answer: nothing was deleted, so send it again shortly. Repeating a
+        snapshot delete is safe, though ``is_transient()`` answers ``False``
+        here as for any 503 on a change. A 202 means the deletion started.
 
         ONE CONFLICT ARRIVES AFTER THE 202 and cannot be raised here: a
         dependent that is itself being deleted cannot be detached, so a delete

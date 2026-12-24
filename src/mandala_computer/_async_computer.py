@@ -296,6 +296,9 @@ class AsyncComputer(ComputerFields):
 
         Requires a platform version that supports ``resume_only``. Older
         servers may ignore the parameter and cold-boot a stopped computer.
+
+        On a macOS computer this returns once the boot has started, not
+        finished: follow with ``wait_until_running(timeout=300)``.
         """
         resp = await self._t.request(
             "POST",
@@ -354,7 +357,11 @@ class AsyncComputer(ComputerFields):
 
         A :class:`~mandala_computer.UnavailableError` (503) can be the host
         lacking the disk space to save this computer's memory while keeping its
-        own reserve free.
+        own reserve free. On a macOS computer the same shortage is an
+        :class:`~mandala_computer.APIError` with status 507 and ``code``
+        ``insufficient_storage``: nothing was paused or saved and the computer
+        is still running. Try again later under a NEW idempotency key (the same
+        one answers 409 ``idempotency_outcome_unknown``), or stop it.
 
         :func:`~mandala_computer.suspend_not_started` says whether a refusal
         (400, 409 or 503) came before this call paused or saved anything: then
@@ -374,6 +381,9 @@ class AsyncComputer(ComputerFields):
 
     async def restart(self, *, idempotency_key: str | None = None) -> AsyncComputer:
         """Reset this computer.
+
+        On a macOS computer this returns once the boot has started, not
+        finished: follow with ``wait_until_running(timeout=300)``.
 
         Raises :class:`~mandala_computer.ConflictError` while a suspended session is
         saved, since a restart would have to guess whether you meant to resume
@@ -407,6 +417,10 @@ class AsyncComputer(ComputerFields):
     ) -> AsyncComputer:
         """Copy this computer into a new one. The source must be stopped or
         suspended; a running one raises :class:`~mandala_computer.ConflictError`.
+        A macOS computer must be stopped with no saved session: a suspended one
+        raises it too, with ``code`` ``suspended`` and ``reason``
+        ``unsupported``. Stop it, which discards the session, or resume it and
+        then stop it.
 
         Returns as soon as the new computer exists, which is before its disk
         does: copying a disk runs for minutes, so the clone comes back
@@ -535,7 +549,10 @@ class AsyncComputer(ComputerFields):
 
         THE COMPUTER MUST BE STOPPED. Suspended is not stopped here, unlike a
         resize — a saved desktop only loads on the host that wrote it, so it
-        cannot travel. Resume and stop it, or discard the session, first.
+        cannot travel. Resume and stop it, or discard the session, first. Leave
+        it stopped until the move ends: if it is started before the disk copy
+        begins, the move ends ``failed`` with nothing moved. Stop it and call
+        ``relocate()`` again.
 
         ANSWERS BEFORE IT FINISHES. The returned :class:`~mandala_computer.Move`
         is the operation as it stood the moment it was accepted, with ``live``
@@ -1260,6 +1277,10 @@ class AsyncComputer(ComputerFields):
         stopped or suspended meanwhile. This waits for one of those. A host that
         does not report ``running_ram_mb`` at all is waited on too — see
         :meth:`Computer._nothing_admitted`.
+
+        A macOS computer reads ``building`` while it boots, which can take about
+        five minutes: pass ``timeout=300``. ``stopped`` or ``suspended`` after
+        ``building`` raises at once, because the boot failed or was stopped.
         """
         check_wait_args(timeout, poll)
         # BEFORE the first refresh, because the refresh is what destroys the
@@ -1283,6 +1304,7 @@ class AsyncComputer(ComputerFields):
         # from before this call is a claim about a machine nobody looked at.
         # See Computer.wait_until_running.
         observed = False
+        booting = False
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -1319,9 +1341,10 @@ class AsyncComputer(ComputerFields):
             # each so the two answers cannot drift.
             if self.status == "running":
                 return self
-            failure = self._not_starting()
+            failure = self._macos_boot_failure(booting) or self._not_starting()
             if failure is not None:
                 raise failure
+            booting = self._macos_booting()
             remaining = deadline - time.monotonic()
             # Back to the top, which turns a spent budget into this wait's
             # timeout — reported against the state just read rather than a
@@ -1361,9 +1384,14 @@ class AsyncComputer(ComputerFields):
         it reads as stopped for the whole of its load. A suspended computer is
         not refused either:
         running the probe counts as use and resumes its saved session.
+
+        A macOS computer reads ``building`` while it boots, which can take about
+        five minutes: pass ``timeout=300``. ``stopped`` or ``suspended`` after
+        ``building`` raises at once, because the boot failed or was stopped.
         """
         check_wait_args(timeout, poll)
         deadline = time.monotonic() + timeout
+        booting = False
         while True:
             # The caller's interval, unless a failure below asks for longer.
             delay = poll
@@ -1412,9 +1440,10 @@ class AsyncComputer(ComputerFields):
                     # longer of the two failures wins. See the sync twin.
                     delay = max(delay, _poll_delay(inner, poll))
                 else:
-                    failure = self._guest_wait_failure()
+                    failure = self._macos_boot_failure(booting) or self._guest_wait_failure()
                     if failure is not None:
                         raise failure
+                    booting = self._macos_booting()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError(f"{self.id} guest did not respond within {timeout:g}s")
@@ -1620,6 +1649,12 @@ class AsyncComputer(ComputerFields):
         anything is sent; a region past the screen's edge is the platform's to
         refuse, with a 400 naming the screen size.
 
+        On a macOS computer none of this shaping applies: ``width``, ``region``,
+        ``scale``, ``format``, ``quality`` and ``capture`` are ignored and the
+        answer is always a PNG of the whole screen, so do not divide by a
+        requested scale or add a region offset. Check ``computer.os == "macos"``
+        first.
+
         A suspended computer has only its saved picture, a JPEG, and cannot
         shape it: a crop, a scale, ``format="png"`` or a quality raises
         :class:`~mandala_computer.ConflictError` with ``reason`` set to
@@ -1692,7 +1727,7 @@ class AsyncComputer(ComputerFields):
         :attr:`~mandala_computer.ScreenshotInfo.capture` and
         :attr:`~mandala_computer.ScreenshotInfo.capture_size` name the capture a
         live picture was cut from, to crop it by ``capture=`` (see
-        :meth:`screenshot`).
+        :meth:`screenshot`). Both are ``None`` on a macOS computer.
         """
         data, headers = await self._t.binary_with_headers(
             "GET",
@@ -2115,10 +2150,10 @@ class AsyncComputer(ComputerFields):
         the one installed and write that line.
 
         ``cwd`` is an absolute path inside the guest and ``env`` is extra
-        environment for this command alone. A command slower than a few seconds
-        wants :meth:`start_exec` instead: hitting ``timeout`` means this call
-        stopped waiting, not that the work was destroyed, and the output and the
-        exit code are lost with the request.
+        environment for this command alone. On a Linux computer, a command
+        slower than a few seconds wants :meth:`start_exec` instead: hitting
+        ``timeout`` means this call stopped waiting, not that the work was
+        destroyed, and the output and the exit code are lost with the request.
 
         ``timeout`` must be a whole number of seconds from 1 through 600.
         Invalid values raise ``ValueError`` before sending a request; the
@@ -2133,15 +2168,19 @@ class AsyncComputer(ComputerFields):
         runs through ``cmd.exe``, whose own limit of 8191 characters per command
         line applies first: a longer one passes this check and fails in the
         guest.
+        A Windows command must also be a single line: one with a line break
+        followed by more text is refused with a 400 and nothing runs. Join
+        commands with ``&`` or ``&&``, or upload a batch file and run it. One
+        that contains ``"``, ends in a backslash or is sent with ``env`` takes
+        several seconds longer, typically 4 to 10.
 
-        The hosted proxy at ``app.mandala.computer`` can stop waiting earlier:
-        after about two minutes without a response it answers 524, raised as
-        :class:`~mandala_computer.GatewayTimeoutError`. Increasing ``timeout``
-        cannot extend that proxy limit. Self-hosted deployments depend on their
-        own proxy configuration, within the platform's 600-second limit.
-        The command can survive an abandoned request, so the next call may
-        report the guest agent as busy. Use :meth:`start_exec` and poll its
-        handle for longer commands or to retain their output and exit code.
+        A foreground request sends nothing until the command ends or ``timeout``
+        runs out, so a proxy between you and the platform may give up sooner,
+        raised as :class:`~mandala_computer.GatewayTimeoutError`. The command can
+        survive an abandoned request, so the next call may report the guest
+        agent as busy. On a Linux computer, use :meth:`start_exec` and poll its
+        handle for anything that may take more than a minute or two, or to
+        retain its output and exit code.
         """
         return await self._exec(
             command,
@@ -2239,15 +2278,16 @@ class AsyncComputer(ComputerFields):
         Pin the computer (:meth:`set_idle_suspend` with ``0``, within your plan)
         for a job that runs longer than an hour.
 
-        ``command`` is at most 65536 bytes (64 KiB) of UTF-8 on a Linux or
-        Windows computer; a longer one is an
+        ``command`` is at most 65536 bytes (64 KiB) of UTF-8; a longer one is an
         :class:`~mandala_computer.APIError` (400) naming the limit, answered
         before a suspended computer is resumed. The guest's shell is handed the
         command with the names of your ``env`` entries, so very long ``env``
-        names can push a command near the limit over it. On Windows the command
-        runs through ``cmd.exe``, whose own limit of 8191 characters per command
-        line applies first: a longer one passes this check and fails in the
-        guest.
+        names can push a command near the limit over it.
+
+        Linux computers only. A Windows computer refuses it with a 400
+        (``reason`` ``unsupported``) and a macOS one with a 409 (``reason``
+        ``unsupported_on_macos``); there, use :meth:`exec` with a ``timeout``
+        that covers the work.
         """
         data = await self._t.json_object(
             "POST",
@@ -2332,6 +2372,9 @@ class AsyncComputer(ComputerFields):
         retention_seconds: int | None = None,
     ) -> RetainedResult:
         """Explicitly capture a new immutable version of existing guest output.
+
+        ``expires_at`` is the latest it is kept; it can be removed sooner when
+        the shared store is full.
 
         One POST, no retry. A lost/invalid response leaves publication unconfirmed.
         The 90-second allowance widens read/write phases, not total elapsed time.
@@ -2432,6 +2475,9 @@ class AsyncComputer(ComputerFields):
     ) -> Artifact:
         """Explicitly publish the exact guest file nominated by size and hash.
 
+        ``expires_at`` is the latest it is kept; it can be removed sooner when
+        the shared store is full.
+
         Does not discover, stat or hash guest files. One POST, never retried;
         a lost response does not establish whether publication committed.
         """
@@ -2515,8 +2561,8 @@ class AsyncComputer(ComputerFields):
         :meth:`screenshot` to see what actually loaded.
 
         Raises ``ValueError`` for an empty URL or one starting with ``-``, which
-        a browser would read as a flag rather than an address. On Windows the
-        API rejects it, the same as any ``desktop=True`` exec.
+        a browser would read as a flag rather than an address. On Windows and
+        macOS the API rejects it, the same as any ``desktop=True`` exec.
         """
         return _open_outcome(await self.exec(_api.open_url_command(url), timeout, desktop=True))
 
@@ -2661,6 +2707,8 @@ class AsyncComputer(ComputerFields):
 
         Keep path, upload_id, size, overwrite and source contents unchanged.
         The final chunk publishes atomically. No partial destination is exposed.
+        Each chunk must arrive within two minutes, with no 60-second gap; send
+        smaller chunks on a slow link.
 
         Send one chunk per computer at a time. While another chunk for this
         computer is in flight, or the account already has its share of the
@@ -2746,6 +2794,9 @@ class AsyncComputer(ComputerFields):
         """Upload a seekable binary file in bounded chunks; retain the unchanged source.
 
         Supply an existing upload_id to resume; a missing receipt stays a 404.
+        Chunks are 4 MiB and each has two minutes to arrive, so on a link slower
+        than about 34 KiB/s call :meth:`write_file_chunk` yourself with smaller
+        chunks.
         A chunk refused with 429 because other chunks for this computer or
         account are in flight, or with 503 because the host's upload buffers
         are all in use by other uploads or its guest-agent reply pool is full
@@ -2945,6 +2996,13 @@ class AsyncComputer(ComputerFields):
         see :class:`~mandala_computer.WindowResult`, and believe it rather than
         the request.
 
+        ``close`` asks the application to close the window, as its close button
+        does, so it may ask whether to save. ``gone`` is ``True`` once the
+        window has closed. If ``window`` is still set, the window was still
+        open: take a screenshot, as it may be showing a save prompt. A
+        :class:`~mandala_computer.NotFoundError` saying the window is no longer
+        on the desktop, after a ``close``, means it has closed.
+
         A 503 (:class:`~mandala_computer.UnavailableError`) with ``reason``
         ``contention`` means the action was not sent to the computer and
         nothing changed. It clears in about a second, and
@@ -3093,19 +3151,24 @@ class AsyncComputer(ComputerFields):
     ) -> Snapshot:
         """Capture a snapshot of this computer, and wait for it.
 
-        Works while it is running. ``memory=True`` also captures live RAM and
-        device state, so a restore or fork resumes exactly where it was instead
-        of booting — the computer must be running for that. An omitted ``name``
-        asks the platform to generate one.
+        On Linux and Windows, works while it is running. ``memory=True`` also
+        captures live RAM and device state, so a restore or fork resumes exactly
+        where it was instead of booting — the computer must be running for that.
+        An omitted ``name`` asks the platform to generate one.
+
+        A macOS computer must be stopped first, with no saved session, and only
+        its disk is captured: otherwise this raises
+        :class:`~mandala_computer.ConflictError` with ``code`` ``not_stopped``
+        and no ``reason`` (the message says whether to stop it or try again in a
+        moment). ``memory=True`` is refused with 422 there, and a ``name`` over
+        64 characters with 400.
 
         THE REQUEST NO LONGER WAITS FOR THE CAPTURE; this method does. ``POST
         computers/:id/snapshots`` answers **202** the moment the capture is
         accepted, with a placeholder row in state ``capturing`` carrying the id
         the snapshot will keep (platform OPL-4562). A capture is minutes and
         scales with how much has been written to the disk, which is longer than
-        an HTTP request survives — the proxy in front of ``app.mandala.computer``
-        abandons one at about two minutes whatever budget the client sets, and
-        that is what a blocking call ran into (OPL-4561, OPL-4563).
+        one HTTP request should be held open (OPL-4561, OPL-4563).
 
         So this polls the account's snapshot listing for that id and returns
         when the row reaches ``pending``, which is the point the snapshot can be
@@ -3660,18 +3723,16 @@ class AsyncComputer(ComputerFields):
         that ends the run after it has taken a step, since running the prompt
         again would repeat the steps already on the desktop.
 
-        **The hosted API cuts it off at about two minutes.** The edge in front of
-        ``app.mandala.computer`` ends a request that is not streaming after
-        about 120 seconds with a body-less 524, raised as
-        :class:`~mandala_computer.GatewayTimeoutError`. Unlike most gateway
+        **Nothing is sent until the run ends**, so your HTTP client or a proxy
+        on the way may give up first (a proxy's 504 or 524 is raised as
+        :class:`~mandala_computer.GatewayTimeoutError`). Unlike most gateway
         timeouts, the work does not carry on: the dropped connection stops the
         run where it was, and its usage and the steps it took are lost with the
         response, so there is nothing to attach as
         :attr:`~mandala_computer.MandalaError.agent`. Use :meth:`agent` or
-        :meth:`agent_stream` for anything that may take longer — not
-        ``start_exec``: a stream sends its headers at once and heartbeats every
-        ten seconds, so nothing about it looks idle to the hop that would
-        otherwise stop waiting.
+        :meth:`agent_stream` for anything that may take more than a minute or
+        two: a stream sends its headers at once and heartbeats every ten
+        seconds.
         """
         headers = _model_key_headers(
             model_key, self._t.client_headers if model_key is None else None
@@ -3734,8 +3795,8 @@ class AsyncComputer(ComputerFields):
         ``"running"``), and the run goes on without the request: read it back
         with ``client.agent_runs.get``, wait for its end with
         ``client.agent_runs.wait``, or stop it with ``client.agent_runs.cancel``.
-        Unlike :meth:`agent_once`, it is not cut off at the edge after two
-        minutes::
+        It does not depend on the request staying open, unlike
+        :meth:`agent_once`::
 
             run = await c.start_agent_run("Rename every screenshot on the desktop.")
             run = await client.agent_runs.wait(run)

@@ -175,7 +175,11 @@ c.stop()
 sets the screen, which defaults to `1280x800x24` and is then fixed for the life
 of the computer — the display is part of the machine QEMU builds, so there is no
 method that changes it later. Pick it deliberately if a model is going to drive
-the desktop: every coordinate it produces is in that space.
+the desktop: every coordinate it produces is in that space. On a macOS computer
+the screen size is fixed: leave `resolution` out (a plain size is ignored, one
+with a depth is a 400), and read `c.screen` after
+`wait_until_running(timeout=300)`, because the create answer carries a
+placeholder.
 
 Computers are Linux desktops unless the account has been granted another
 operating system. macOS computers (`os == "macos"`) are available on request,
@@ -366,7 +370,8 @@ mine = "sha256:" + hashlib.sha256(check.canonical.encode()).hexdigest()
 assert mine == check.doc_digest
 ```
 
-Read one back — yours or `system`, so you can see what you are layering onto:
+Read one back — yours or `system`, so you can see what you are layering onto.
+This needs the member role or higher; a viewer can only `list()` the catalogue:
 
 ```python
 base = client.templates.get("system", "base")
@@ -392,14 +397,16 @@ with open("mandala-v1.schema.json", "w") as f:
 ```
 
 The catalogue is a list-compatible `Listing[Template]`. Check `is_complete`
-before treating a missing template as unavailable: a host outage can return
-HTTP 200 with a partial or empty catalogue. `incomplete=0` still means partial;
-only `incomplete=None` means complete. This route needs no `allow_partial` flag.
-Each `Template` exposes optional `desktop` and `icon` fields alongside `ref`.
-Missing fields remain `None`, and `raw` preserves the original response.
-For Linux templates, the server uses X11 when `desktop` is omitted or empty;
-only explicit `wayland` selects Wayland. The SDK preserves the advertised value
-and uses the same public window and clipboard routes for both protocols.
+before treating a missing template as unavailable: a host outage can return HTTP
+200 with a partial or empty catalogue. `incomplete=0` still means partial; only
+`incomplete=None` means complete. This route needs no `allow_partial` flag. Each
+`Template` exposes optional `desktop` and `icon` fields alongside `ref`. Missing
+fields remain `None`, and `raw` preserves the original response. For a Linux
+template Mandala publishes, `desktop` being `None` means X11, or a host too old
+to say. It is always `None` on a template you published, even a Wayland one:
+read `spec.desktop` in its document, or `Computer.desktop` on a computer created
+from it. The SDK preserves the advertised value and uses the same public window
+and clipboard routes for both protocols.
 
 #### Retiring one
 
@@ -445,18 +452,27 @@ if out.status != "succeeded":
 
 `spec.from` has to name a `system/...` template; anything else is a `400`.
 
-**Builds need an account-wide key.** Builds are the account's, like the
-templates they build: an API key confined to a workspace gets a
-`PermissionDeniedError` (403) from every `builds` method — `start`, `list`,
-`get`, `cancel`, `progress`, `events` and `wait` alike.
+**Builds need an account-wide key and the member role or higher, reads
+included.** Builds are the account's, like the templates they build: an API key
+confined to a workspace gets a `PermissionDeniedError` (403) from every `builds`
+method — `start`, `list`, `get`, `cancel`, `progress`, `events` and `wait`
+alike. A viewer's key gets the same from every one.
 
 **One build runs at a time per account.** While one is running, `start()` is
-refused with a `RateLimitError` (`429`). `client.builds.cancel(build.id)` stops a
+refused with a `RateLimitError` (`429`). So is one past your plan's builds for a
+rolling day; the message says which. `client.builds.cancel(build.id)` stops a
 running build: it answers the build still `running`, and once it has stopped,
 usually within seconds, `get()` or `wait()` reads it `failed` with an `error`
 that says it was cancelled. Cancelling a build that has already finished is a
 `ConflictError`. It launches a computer from a
 published template by its ref instead.
+
+**Kept builds use your storage pool.** Each build the account keeps counts its
+template's `disk_gb` against the pool your computers' disks use, and `start()`
+raises `PlanLimitError` (`402`) when there is no room. Retire template versions
+you no longer launch to free theirs, once no computer or snapshot uses them. A
+build's output, including the output inside `error`, is kept for 90 days after
+it finished.
 
 **Build secrets.** `spec.secrets` lets build steps read secrets you have stored,
 each named by id and by the environment name it is read as — `{id: csec-…, as:
@@ -581,9 +597,11 @@ A refused `suspend()` says whether this attempt got as far as saving.
 it paused or saved anything, so the same keyed call can be sent again later (a
 503 for lack of disk space, for example). It says nothing about the computer's
 current state: a computer that was already suspended keeps its saved session
-even when a later suspend is refused this way. When it is `False`, this call
-may have saved a session. Either way, `refresh()` before `stop()` or
-`restart()`: a stop discards a saved session.
+even when a later suspend is refused this way. When it is `False`, this call may
+have saved a session. The exception is a 507 with `code` `insufficient_storage`
+(macOS only): it reads `False`, but nothing was paused or saved; send it again
+later under a new key. Either way, `refresh()` before `stop()` or `restart()`: a
+stop discards a saved session.
 
 ```python
 from mandala_computer import APIError, suspend_not_started
@@ -603,13 +621,15 @@ Only a `ConflictError` with `reason` `contention` clears on its own. With
 `unsupported` (a session its secrets never reached) it needs a stop and a
 start, and with no `reason` it is unclassified.
 
-**A computer can suspend without you asking.** Its host puts down anything
-nobody has used for the host's idle window — 30 minutes by default. Input,
-`exec()`, file transfers and `set_clipboard()` all count as use and resume it
-automatically; **`screenshot()` and `clipboard()` deliberately do not**, so a
-loop that only polls the screen — or waits for somebody to copy something — can
-watch its own machine go down under it. The two reads differ in what happens
-next: `screenshot()` keeps answering, while `clipboard()` starts raising
+**A computer can suspend without you asking.** Its host may suspend one nobody
+has used for the host's idle window. That window is set per host (30 minutes by
+default) and can be off, so do not count on it: use `set_idle_suspend()`, or
+suspend or stop the computer when you are done. Input, `exec()`, file transfers
+and `set_clipboard()` all count as use and resume it automatically;
+**`screenshot()` and `clipboard()` deliberately do not**, so a loop that only
+polls the screen — or waits for somebody to copy something — can watch its own
+machine go down under it. The two reads differ in what happens next:
+`screenshot()` keeps answering, while `clipboard()` starts raising
 `ConflictError`, because a suspended computer has no clipboard to read. Drive
 the desktop, or accept the resume.
 
@@ -808,11 +828,10 @@ Three methods rather than one `update()`, because the platform refuses these in
 combination and is right to: a resize needs the computer stopped and the other
 two do not, so one request could not honour both without applying half of it.
 
-`c.idle_suspend_min` is `None` on a computer with no override of its own. That
-is not the same as "never suspends" — it follows whatever its host is sweeping
-at, 30 minutes at the time of writing. The host's number is deliberately not
-reported in its place, because it is a property of the host and changes when an
-operator changes it.
+`c.idle_suspend_min` is `None` on a computer with no override of its own: it
+follows its host's own window, 30 minutes by default, which can also be off. The
+host's number is deliberately not reported in its place, because it is a
+property of the host and changes when an operator changes it.
 
 The screen is not part of this. `resolution` is fixed for the life of a
 computer — it is chosen at [create](#use) and nowhere else.
@@ -967,6 +986,9 @@ that quietly relocates a machine.
 **The computer must be stopped**, and suspended is not stopped here — unlike a
 resize, which accepts it. A saved desktop only loads on the host that wrote it,
 so it cannot travel: resume and stop the computer, or discard the session, first.
+Leave it stopped until the move ends: if it is started before the disk copy
+begins, the move ends `failed` with nothing moved. Stop it and call `relocate()`
+again.
 
 **`wait_for_move()` does not raise for a move that ended badly**, because the
 ways it can end are not one thing:
@@ -1190,18 +1212,22 @@ image and a cheaper encoding, applied in that order to the same capture.
 has to lie inside the screen (one past an edge is a 400 naming the screen size,
 not a clipped picture). `scale` is greater than 0 and at most 1, and is not
 given with `width`. `format` is `"png"` (the default) or `"jpeg"` (the default
-with a width), and `quality` is 1 to 100 for a JPEG only. The value checks
-raise `ValueError` before anything is sent. A cropped or scaled picture is in
-its own pixel space: to click on something in it, divide its position by the
-scale and add the region's `x` and `y` — (100, 50) in `corner` above is
-(200, 100) on the screen. A suspended computer is not woken by a screenshot:
-it answers with the JPEG saved when it was suspended, at most 640 pixels wide,
-even where a PNG is the default. The bytes cannot tell you which you got — with
-`width` set a live capture is a JPEG too — so when it matters call
-`c.screenshot_info(...)`, which takes the same arguments and returns
+with a width), and `quality` is 1 to 100 for a JPEG only. The value checks raise
+`ValueError` before anything is sent. A cropped or scaled picture is in its own
+pixel space: to click on something in it, divide its position by the scale and
+add the region's `x` and `y` — (100, 50) in `corner` above is (200, 100) on the
+screen. On a macOS computer none of this shaping applies: `width`, `region`,
+`scale`, `format`, `quality` and `capture` are ignored and the answer is always
+a PNG of the whole screen, so do not divide by a requested scale or add a region
+offset; check `c.os == "macos"` first. A suspended computer is not woken by a
+screenshot: it answers with the JPEG saved when it was suspended, at most 640
+pixels wide, even where a PNG is the default. The bytes cannot tell you which
+you got — with `width` set a live capture is a JPEG too — so when it matters
+call `c.screenshot_info(...)`, which takes the same arguments and returns
 `ScreenshotInfo(data, content_type, suspended)`; `suspended` is the platform's
-`X-GC-Frame: suspended` marker. It cannot shape that picture either: a crop, a scale, `format="png"` or a quality raises
-`ConflictError` with `reason == "unavailable"`, which does not clear by waiting.
+`X-GC-Frame: suspended` marker. It cannot shape that picture either: a crop, a
+scale, `format="png"` or a quality raises `ConflictError` with `reason ==
+"unavailable"`, which does not clear by waiting.
 
 **To crop the capture you measured, pass its `capture`.** A live picture's
 `ScreenshotInfo` also has `capture`, the name of the capture it was cut from,
@@ -1301,12 +1327,12 @@ The URL is shell-quoted, so one containing `&` or `;` stays a URL. One starting
 with `-` is refused rather than escaped: quoting stops the *shell* reading it as
 a flag, nothing stops the *browser* doing so, and no real URL starts with a dash.
 
-**Windows does not support this yet**, and neither does `open()`, which is a
-`desktop=True` exec underneath. `exec()` there runs as `NT AUTHORITY\SYSTEM`
-in session 0 while the desktop is session 1, and session 0 isolation means a GUI
-process started that way never reaches the screen. `desktop=True` does not paper
-over it — the API rejects it with a clear message rather than running the command
-somewhere nobody can see:
+**Windows and macOS do not support this yet**, and neither supports `open()`, a
+`desktop=True` exec underneath. On Windows `exec()` runs as
+`NT AUTHORITY\SYSTEM` in session 0 while the desktop is session 1, and session 0
+isolation means a GUI process started that way never reaches the screen.
+`desktop=True` does not paper over it — the API rejects it with a clear message
+rather than running the command somewhere nobody can see:
 
 ```
 APIError: session "desktop" is not supported on Windows guests yet
@@ -1326,20 +1352,22 @@ The SDK rejects invalid values with `ValueError` before sending a request. The
 platform also rejects foreground waits above 600 seconds with HTTP 400 before
 execution. Background commands started with `start_exec()` omit this timeout.
 
-**The hosted proxy can stop waiting earlier.** At `app.mandala.computer`, a
-request with no response for about two minutes can receive HTTP 524, raised as
-`GatewayTimeoutError`, even when `timeout` is 300 or 600. Increasing `timeout`
-cannot extend that proxy limit. Self-hosted deployments depend on their own
-proxy configuration, within the platform's 600-second foreground limit.
+On a Windows computer the command must be a single line: one with a line break
+followed by more text is refused with a 400 and nothing runs. Join commands with
+`&` or `&&`, or upload a batch file and run it.
+
+**A foreground request sends nothing until the command ends or `timeout` runs
+out**, so a proxy between you and the platform may give up sooner. Its 504 or
+524 is raised as `GatewayTimeoutError`.
 
 The command also survives the request that abandoned it, so the call *after* a
 `GatewayTimeoutError` commonly raises `ConflictError` — the guest agent is still
 busy with the command that timed out. That is the first failure still happening,
 not a second one.
 
-On the hosted service, use `exec()` for commands that finish in well under two
-minutes. For anything slower — and for anything slower than a few seconds,
-which is a lower bar — start it instead:
+Use `start_exec()` for anything that may take more than a minute or two. It
+works on Linux computers only: Windows and macOS refuse a background command, so
+there use `exec()` with a `timeout` that covers the work.
 
 ```python
 import sys
@@ -1496,8 +1524,11 @@ explicit retained methods below when an immutable version is needed.
 
 These methods use explicit immutable versions. Capture is optional and can fail
 independently of the command. A ready version or matching digest describes stored
-bytes, not task success or complete original output. Objects expire and share
-storage limits; unavailable, expired, deleted or foreign objects raise an error.
+bytes, not task success or complete original output. Objects share storage
+limits, and `expires_at` is the latest one is kept: when the shared store is
+full, an account holding more than its share can lose its oldest objects sooner
+(audit log action `result.evicted`), so download what you must keep. Unavailable,
+expired, removed, deleted or foreign objects raise an error.
 
 ```python
 # One explicit capture of existing background output. No polling or replay.
@@ -1672,8 +1703,13 @@ looks exactly like one that is.
 The result is the window *as it now is*, not an acknowledgement. Believe it
 rather than the request: the window manager places the frame and applications
 snap to their own increments, so a move to (300, 200) routinely lands at
-(305, 229). After a `close` there is no window to describe, and `res.gone` is
-what separates that from an action the guest simply could not report on.
+(305, 229).
+
+`close` asks the application to close the window, as its close button does, so it
+may ask whether to save. `res.gone` is `True` once the window has closed. If
+`res.window` is still set, the window was still open: take a screenshot, as it
+may be showing a save prompt. A `NotFoundError` saying the window is no longer on
+the desktop, after a `close`, means it has closed.
 
 `include_all=True` keeps the desktop's own furniture — panels, docks, the
 wallpaper window. Off by default because a stock guest showing one terminal has
@@ -1940,11 +1976,11 @@ them. It answers `False` too, whatever the status or `reason`, for any failure
 that ends a run after it has taken a step: sending the prompt again would repeat
 the steps already on the desktop.
 
-On the hosted API, `agent_once()` cannot outlive about two minutes: the edge
-cuts a request that is not streaming at about 120 seconds with a body-less 524
-(`GatewayTimeoutError`). The run is stopped where it was, and its usage and
-steps are lost with the response, so `e.agent` is `None`. Use `agent()` or
-`agent_stream()` for anything that may take longer.
+`agent_once()` is sent nothing until the run ends, so your HTTP client or a
+proxy on the way may give up first. The dropped connection stops the run where
+it was, and its usage and steps are lost with the response, so `e.agent` is
+`None`. Use `agent()` or `agent_stream()` for anything that may take more than a
+minute or two.
 
 ```python
 import mandala_computer as mc
@@ -2009,24 +2045,25 @@ for turn in thread.messages:
 client.agent_threads.delete(thread.id)
 ```
 
-`list` takes `computer_id`, `limit` (1 to 100; 20 by default) and `before`;
-for the next page pass `page.next_before`, which is `None` on the last one. An
+`list` takes `computer_id`, `limit` (1 to 100; 20 by default) and `before`; for
+the next page pass `page.next_before`, which is `None` on the last one. An
 assistant turn's `stop` is how its run ended — any `result.stop`, or `error`,
 `aborted` (stopped part way), `running` (still going) or `interrupted` (the
 platform restarted under it); the last three are runs that may have done more
-than they reported. An account keeps its 1000 most recently used threads, a
-computer's threads are deleted with it, and a key confined to a workspace sees
-only that workspace's. Viewers cannot read them: a prompt is where private
-text ends up.
+than they reported. An account keeps 1000 threads: a new one replaces the least
+recently used that this key could delete, never one a schedule continues, and
+when there is none the run is not kept and has no `thread_id`, so delete threads
+you no longer need. A computer's threads are deleted with it, and a key confined
+to a workspace sees only that workspace's. Viewers cannot read them: a prompt is
+where private text ends up.
 
 #### Background runs
 
 `c.start_agent_run(prompt, ...)` gives the computer a job and walks away. It
 takes `agent()`'s arguments (all but `store`: a background run is always kept,
 so it can be read back) and returns an `AgentRun` once the run holds the
-computer; the run goes on without the request, and is not cut off at the edge
-the way `agent_once()` is. `client.agent_runs.start(computer_id, prompt, ...)`
-does the same by id.
+computer; it does not depend on the request staying open, unlike `agent_once()`.
+`client.agent_runs.start(computer_id, prompt, ...)` does the same by id.
 
 ```python
 run = c.start_agent_run("Rename every screenshot on the desktop by date.")
@@ -2087,10 +2124,13 @@ a model key when one fires, so a schedule takes no `model_key` and no `system`.
 A schedule acts as the API key that created it, or last changed it; a key that
 expires, or is limited to specific computers, cannot make one. If that key is
 deleted, or its holder can no longer start runs on the computer, the schedule
-pauses and `paused_reason` says why. A fire is skipped while the previous run is
-still going or the computer is not running, and one the platform could not send
-within five minutes of its time is `missed`, never sent late. Each fire is in
-`recent_fires` with the `run_id` it started, read with
+pauses (`paused_reason` `credential` or `authority`). It also pauses after five
+fires in a row that could not start a run (`failing`), when the thread it
+continues is deleted (`thread_deleted`), or when its cron matches no coming time
+(`never_fires`), and stays paused until you `resume` it. A fire is skipped while
+the previous run is still going or the computer is not running, and one the
+platform could not send within five minutes of its time is `missed`, never sent
+late. Each fire is in `recent_fires` with the `run_id` it started, read with
 `client.agent_runs.get(run_id)`. `update(schedule_id, ...)` changes any field
 (`thread_id=None` and `name=None` clear one); `pause` and `resume` are that with
 `paused`; `list(computer_id=..., limit=..., before=...)` pages like the runs;
@@ -2818,9 +2858,9 @@ delete at shutdown is logged on the
 `mandala_computer.openai_agents` logger with the computer's id rather than
 raised over the run's own outcome; the end time is the backstop for that.
 
-A computer also suspends itself after the host's idle window (30 minutes by
-default). The next command or file transfer resumes it, which takes about a
-second.
+A computer may also be suspended after its host's idle window (30 minutes by
+default, and it can be off). The next command or file transfer resumes it, which
+takes about a second.
 
 #### How it behaves, and what it refuses
 
@@ -3584,6 +3624,12 @@ So both clone calls return before the disk exists, with the computer in
 to boot yet — starting, stopping, snapshotting or cloning it raises
 `ConflictError` until the copy lands.
 
+A macOS computer also reads `building` while it boots, after a create, a start, a
+restart or a restore, all of which return before the boot is done. It can take
+about five minutes, so wait with `wait_until_running(timeout=300)`; `launch()`
+takes the same `timeout`. `stopped` or `suspended` after `building` means the
+boot failed, and those waits raise at once.
+
 ```python
 snap = c.snapshot()
 
@@ -3691,7 +3737,7 @@ account-wide, is a different key and is not found.
 ### Snapshots
 
 ```python
-snap = c.snapshot()  # disk, works while running
+snap = c.snapshot()  # disk; works while running (macOS: stop it first)
 snap = c.snapshot(memory=True, name="before-upgrade")  # + live RAM, resumes without booting
 client.snapshots.restore(snap.id)  # done when it returns (macOS: boot started, not finished)
 ack = client.snapshots.restore(snap.id, wait=False)  # answers as soon as accepted
@@ -3705,29 +3751,29 @@ c.set_schedule(enabled=False)  # off, keeps the time
 c.clear_schedule()  # removed entirely
 ```
 
-**`restore()` is done when it returns.** A restore of a large snapshot or a
-long chain can take tens of minutes, so the SDK asks the platform to answer
-`202` as soon as it accepts one, then waits on the restore's operation
-(`timeout=2700` seconds by default) and raises `OperationFailedError` if it
-fails (`code` `restore_failed`, `lost`, ...). A platform that answers `200`
-has already finished, except on a macOS computer: there the `200` comes once
-the restored disk is in place and its boot has been started, not finished. The
-computer still reads `starting` and the boot can still fail, so poll it while
-it is `starting` (allow about five minutes, for example
-`client.computers.get(id).wait_until_running(timeout=300)`); `stopped`,
-`suspended` or `error` means the boot failed, and since a failed boot can also
-stay `running`, confirm with a short `exec`. `wait=False` returns the answer as soon as it lands, with
-`ack.accepted` saying whether the restore was still running. The restore of a
-disk snapshot onto a Linux computer that holds secrets is answered only once it
-has finished: with `wait=False` that can outlast the client's own timeout and
-raise `RequestTimeoutError` while the restore carries on, so retry only with
-`idempotency_key=err.idempotency_key`. A `202` with no
+**`restore()` is done when it returns.** A restore of a large snapshot or a long
+chain can take tens of minutes, so the SDK asks the platform to answer `202` as
+soon as it accepts one, then waits on the restore's operation (`timeout=2700`
+seconds by default) and raises `OperationFailedError` if it fails (`code`
+`restore_failed`, `lost`, ...). A platform that answers `200` has already
+finished, except on a macOS computer: there the `200` comes once the restored
+disk is in place and its boot has been started, not finished. The computer still
+reads `building` and the boot can still fail, so poll it while it is `building`
+(allow about five minutes, for example
+`client.computers.get(id).wait_until_running(timeout=300)`); `stopped` or
+`suspended` means the boot failed, and since a failed boot can also stay
+`running`, confirm with a short `exec`. `wait=False` returns the answer as soon
+as it lands, with `ack.accepted` saying whether the restore was still running.
+The restore of a disk snapshot onto a Linux computer that holds secrets is
+answered only once it has finished: with `wait=False` that can outlast the
+client's own timeout and raise `RequestTimeoutError` while the restore carries
+on, so retry only with `idempotency_key=err.idempotency_key`. A `202` with no
 `operation_id` cannot be waited on: `wait=True` raises `OutcomeUnknownError`,
-since the restore may still be running; read the computer. An error raised
-while waiting carries the restore's `err.idempotency_key`; retry with
-`restore(snap.id, idempotency_key=err.idempotency_key)`, never a new key, or
-a second restore starts. A second restore of the same computer while one runs
-is a `ConflictError`; retry it later.
+since the restore may still be running; read the computer. An error raised while
+waiting carries the restore's `err.idempotency_key`; retry with
+`restore(snap.id, idempotency_key=err.idempotency_key)`, never a new key, or a
+second restore starts. A second restore of the same computer while one runs is a
+`ConflictError`; retry it later.
 
 A clone of a memory snapshot resumes the original's session, and is given an
 identity of its own before its network comes up — its own MAC and address, its
@@ -3746,20 +3792,22 @@ through `wait_until_built()`; a computer fetched later with `computers.get()`
 does not carry it.
 
 **`snapshot()` waits for the capture, and the request does not.** A capture is
-minutes, and scales with how much has been written to the disk — longer than any
-HTTP request survives, so the platform answers `202` the moment it accepts one
-and copies the disk afterwards. What comes back at that point is a placeholder
-row in state `capturing`, carrying the id the snapshot will keep. `snapshot()`
-polls the snapshot listing for that id and returns when it stops reading
-`capturing` — it may read `pending` or already `durable` by then — which is the
-point the snapshot can be restored, cloned or deleted. It does not wait for
-`durable` — that is backup replication, and nothing is gated on it.
+minutes, and scales with how much has been written to the disk — longer than one
+HTTP request should be held open, so the platform answers `202` the moment it
+accepts one and copies the disk afterwards. What comes back at that point is a
+placeholder row in state `capturing`, carrying the id the snapshot will keep.
+`snapshot()` polls the snapshot listing for that id and returns when it stops
+reading `capturing` — it may read `pending` or already `durable` by then — which
+is the point the snapshot can be restored, cloned or deleted. It does not wait
+for `durable` — that is backup replication, and nothing is gated on it.
 
 Every refusal is still immediate: a `ConflictError` for a capture already
 running or a disk still being copied, a `PlanLimitError` for an allowance that
 will not stretch, and a `ConflictError` with reason `"unavailable"` (409, not
 transient) for a memory snapshot of a computer that is not running: start it,
-then take the snapshot.
+then take the snapshot. A macOS computer must be stopped, with no saved session:
+otherwise it is a `ConflictError` with `code` `not_stopped` and no `reason`, and
+`memory=True` is refused there with a 422.
 
 Admission adds one more, a 503 `UnavailableError`. Manual captures on one
 account are admitted one at a time, so a capture asked for while another is
@@ -3814,7 +3862,9 @@ A snapshot carries the shape it was captured at — `snap.os`, `snap.template`,
 `snap.cpu`, `snap.ram_mb`, `snap.disk_gb`, `snap.resolution` — which is what a
 `clone()` of it comes up as. That is the capture's shape and not the source
 computer's current one, so a computer resized after the snapshot was taken
-clones back to what it was. Read it before cloning if the size matters.
+clones back to what it was. Read it before cloning if the size matters. A macOS
+computer's snapshot does not record the screen: its `resolution` always reads
+`1280x800x24`, so read the computer's own.
 
 `c.schedule()`, `set_schedule()` and `clear_schedule()` answer a `Schedule`:
 `enabled`, `hour` (0 to 23, in `tz`), `minute` and `tz` (an IANA zone, `"UTC"`
@@ -3852,8 +3902,13 @@ if last is None:
     print("no automatic backup has ever run")
 ```
 
-`auto` also marks the only snapshots retention will age out — ones you take
-yourself are never removed automatically. `client.snapshots.delete(snap.id)` is
+An old newest snapshot on a stopped or suspended computer that has not been used
+is not a missed backup: nothing is captured until its disk changes. A late window
+can carry the next day's date, and a time already past when you set it is first
+captured tomorrow.
+
+`auto` also marks the only snapshots retention will age out — retention never
+removes ones you take yourself. `client.snapshots.delete(snap.id)` is
 how one goes by hand.
 
 #### Deleting one
@@ -3883,7 +3938,10 @@ Every refusal is still immediate and still the exception it always was: a
 through it, for a clone or a migration holding it, and for a deletion of this id
 already running. That last one is an answer about progress rather than a fault —
 the first deletion is still working, and a second `delete()` against a row whose
-deletion stalled is accepted and finishes the job.
+deletion stalled is accepted and finishes the job. An `UnavailableError` (503)
+means a host that holds, or may hold, a copy of the snapshot did not answer:
+nothing was deleted, so send it again shortly. Repeating a snapshot delete is
+safe, though `is_transient()` answers `False` here as for any 503 on a change.
 
 A listing the platform marks incomplete is not read at all, in either
 direction: a row missing because a hypervisor could not be reached looks exactly
@@ -3936,7 +3994,10 @@ the schedule runs in. A zero turns that tier off.
 
 The window belongs to the account and is applied per computer: two computers on
 `7/4/12` keep up to twenty-three snapshots each, not twenty-three between them.
-Taking one by hand is how you keep something past it.
+Taking one by hand is how you keep something past it. Retention is not the only
+way one can go: a pay-as-you-go account whose balance has been used up for 30
+days may, after a warning, have its computers and all their snapshots deleted,
+these included.
 
 #### Orphans
 
@@ -4664,7 +4725,8 @@ is sent as given, and one that does not exist comes back as the platform's own
 400 naming the ones that do.
 
 `c.status` is a closed set of six: `running`, `stopped`, `suspended`,
-`building`, `build-failed` and `half-removed`. The last is a computer whose
+`building` (its disk is being copied, or it is a macOS computer that is
+booting), `build-failed` and `half-removed`. The last is a computer whose
 deletion stopped partway and took its disk with it: its files were partly
 removed, every call that needs a disk is refused, it will never start again,
 and deleting it again is what clears it. `wait_until_running()`,
@@ -4778,7 +4840,9 @@ than on the file. An oversized write is refused locally, before anything is
 sent, with `FileTooLargeError` — the platform's own class for a 413, with
 `status` 413 — which is also a `ValueError`, as this refusal always was. An
 oversized `read_file()` raises `FileTooLargeError` too, which is a signpost
-rather than a dead end.
+rather than a dead end. Keep one write under five minutes and one read under ten,
+with no 60-second stall: on a slow link use `upload_file()` (Linux) or
+`download_file()` with a smaller `part_size`.
 
 #### A window of a file
 
@@ -5161,16 +5225,16 @@ four different answers.
 
 `GatewayTimeoutError` is a hop that stopped waiting. Usually the platform has
 the request and is still working on it — that is what a 524 is — so retrying the
-same call unchanged reproduces it exactly, and after one on an `exec()` the next
+same call unchanged can end the same way, and after one on an `exec()` the next
 call may report the guest agent busy. A strong default rather than a guarantee,
 though: a 504 can come from a hop that never reached the platform, and a 524 can
 end an upload whose body had not finished arriving. One route is the exception
-outright: `agent_once()` cut off at the edge does not carry on, because the
+outright: `agent_once()` cut off by a proxy does not carry on, because the
 dropped connection stops the run, and its usage and steps are lost (see
 [Letting the platform drive](#letting-the-platform-drive)). `str(e)` carries the
 platform's own message where it sent one, and the SDK's explanation otherwise.
-See [Long-running commands](#long-running-commands) for the ceiling and for
-`start_exec()`, which is the shape that does not meet it.
+See [Long-running commands](#long-running-commands) for `start_exec()`, which
+holds no request open for the length of the work.
 
 `OriginUnreachableError` is its near-opposite: 521-523, a proxy that could not
 reach the platform at all. Almost always the request was never sent, so nothing
@@ -5969,7 +6033,7 @@ with open("dataset.bin", "rb") as source:
 computer.cancel_file_upload(done.path, done.upload_id)  # receipt only, never destination
 ```
 
-Import `os` for this example. `MandalaError.upload_id` is the identity to retain after a failure; pass it as `upload_id` with the same source to resume from server status. `write_file_chunk`, `file_upload` and `cancel_file_upload` expose the protocol directly. Chunks are at most 8 MiB. Staging and completion receipts stay on the guest disk until cancelled; they do not expire automatically. Ordinary `write_file` remains capped at 64 MiB. Older hosts refuse the new endpoint without falling back to a truncating write.
+Import `os` for this example. `MandalaError.upload_id` is the identity to retain after a failure; pass it as `upload_id` with the same source to resume from server status. `write_file_chunk`, `file_upload` and `cancel_file_upload` expose the protocol directly. Chunks are at most 8 MiB, and each must arrive within two minutes with no 60-second gap: on a link slower than about 34 KiB/s, send smaller chunks with `write_file_chunk` instead of `upload_file`. Staging and completion receipts stay on the guest disk until cancelled; they do not expire automatically. Ordinary `write_file` remains capped at 64 MiB. Older hosts refuse the new endpoint without falling back to a truncating write.
 
 ## License
 

@@ -358,17 +358,23 @@ class Computers:
         changing it needs a new one, and there is no method that resizes a
         computer's display. Pick it deliberately if a model is going to drive
         this desktop — computer-use accuracy is resolution-sensitive, and every
-        coordinate the model produces is in this space.
+        coordinate the model produces is in this space. On a macOS computer the
+        screen size is fixed: leave ``resolution`` out (a plain size is ignored,
+        one with a depth is a 400), and read :attr:`Computer.resolution` once it
+        is running, because the create answer carries a placeholder.
 
         ``secrets`` binds secrets from the account (Settings → Credentials →
         Secrets), each a :class:`~mandala_computer.SecretBindingArgs` delivered
         into the desktop session each time the computer starts: as an
-        environment variable (``env``) or as a file under
-        ``/run/mandala-secrets/user/files`` (``file``). Linux only, and only on
-        a template whose image can receive them. At most 32, at most 8 of them
-        as files, and no secret, variable or file name twice; a list the
-        platform would refuse raises :class:`ValueError` before any request is
-        made. Omitted, no ``secrets`` key is sent.
+        environment variable (``env``) or as a file (``file``) under
+        ``/run/mandala-secrets/user/files``, or on macOS
+        ``/var/run/mandala-secrets/files``. Linux and macOS only (a Windows
+        computer is refused with a 400 before anything is created), and only on
+        a template whose image can receive them. On macOS the values arrive once
+        the desktop is up, in every new zsh shell and ``exec``. At most 32, at
+        most 8 of them as files, and no secret, variable or file name twice; a
+        list the platform would refuse raises :class:`ValueError` before any
+        request is made. Omitted, no ``secrets`` key is sent.
 
         ``browser_proxy`` sends the computer's browsers — Chromium, Chrome and
         Firefox, nothing else on it — through a proxy, a
@@ -427,7 +433,8 @@ class Computers:
         hours from now.
 
         Returns as soon as the API does — the machine is starting, not ready.
-        Follow with :meth:`Computer.wait_for_guest`.
+        Follow with :meth:`Computer.wait_for_guest`, with ``timeout=300`` for a
+        macOS computer, whose boot can take about five minutes.
 
         A create that builds a computer which then will not boot is *not* an
         error: it returns the computer, stopped, with
@@ -530,6 +537,8 @@ class Computers:
         and desktop waits share the remaining time, and
         elapsed start work consumes it too. Create and start retain their usual
         transport deadlines: this is not a total wall-clock limit on launch.
+        A macOS computer's create answers once its boot has started, and the
+        boot can take about five minutes: pass ``timeout=300``.
         ``poll`` is the delay in seconds between polls in every stage, and the
         ceiling for the secrets, browser proxy, egress proxy and desktop stages,
         which poll 0.25s after their first read and double from there (the
@@ -628,6 +637,7 @@ class Computers:
             # is read from it until the computer has been read afresh.
             stale = replayed
             start_admitted = not stale and _launch_start_admitted(computer.raw)
+            booting = False
             delay = 0.0
             while True:
                 # A stale answer goes straight to the refresh below, which clears it.
@@ -642,6 +652,7 @@ class Computers:
                     status = computer.raw.get("status")
                     if isinstance(status, str) and status in ("running", "stopped", "suspended"):
                         break
+                    booting = computer._macos_booting()
                 if delay > 0:
                     time.sleep(min(delay, remaining()))
                 try:
@@ -686,6 +697,12 @@ class Computers:
                     raise _api.end_time_not_started(computer.id, computer.status)
                 remaining()
                 computer.start()
+            elif start:
+                # The loop above read this boot, so the waits below cannot tell
+                # that it ended.
+                failure = computer._macos_boot_failure(booting)
+                if failure is not None:
+                    raise failure
             computer.wait_until_running(timeout=remaining(), poll=poll)
             computer.wait_for_guest(timeout=remaining(), poll=poll)
             # A bound computer's guest answers seconds before its secrets land,
@@ -1032,11 +1049,11 @@ class Snapshots:
 
         On a macOS computer the platform answers ``200`` once the restored disk
         is in place and its boot has been started, not finished. The computer
-        still reads ``starting`` and the boot can still fail. Before relying on
-        it, poll the computer while its status is ``starting``, allowing about
+        still reads ``building`` and the boot can still fail. Before relying on
+        it, poll the computer while its status is ``building``, allowing about
         five minutes, for example
         ``client.computers.get(id).wait_until_running(timeout=300)``.
-        ``stopped``, ``suspended`` or ``error`` means the boot failed. Because
+        ``stopped`` or ``suspended`` means the boot failed. Because
         a boot that failed and could not be powered off can still read
         ``running``, confirm with a short ``exec``. The restore's operation
         reading ``succeeded`` does not prove the Mac is ready either.
@@ -1187,7 +1204,7 @@ class Snapshots:
         Detaching those dependents, committing the index and walking both the
         local files and the bucket objects scales with the chain and with how
         much is stored — the same length that took the capture off its request
-        in OPL-4562, and longer than an HTTP request survives.
+        in OPL-4562, and longer than one HTTP request should be held open.
 
         WHAT IS POLLED IS THE ROW'S ABSENCE. There is no state that means
         deleted: the snapshot no longer being listed is the deletion having
@@ -1219,7 +1236,11 @@ class Snapshots:
         before — 404 for no such snapshot,
         :class:`~mandala_computer.ConflictError` for a capture reading through
         it, for a clone or a migration holding it, and for a deletion of this id
-        already running. A 202 means the deletion started.
+        already running. And :class:`~mandala_computer.UnavailableError` (503)
+        when a host that holds, or may hold, a copy of the snapshot does not
+        answer: nothing was deleted, so send it again shortly. Repeating a
+        snapshot delete is safe, though ``is_transient()`` answers ``False``
+        here as for any 503 on a change. A 202 means the deletion started.
 
         ONE CONFLICT ARRIVES AFTER THE 202 and cannot be raised here: a
         dependent that is itself being deleted cannot be detached, so a delete
@@ -1509,6 +1530,11 @@ class Templates:
         the document is the account's and may carry its build steps and
         scripts. It can still read ``system`` templates.
 
+        Reading any template document, a ``system`` one included, needs the
+        member role or higher; a viewer gets a
+        :class:`~mandala_computer.PermissionDeniedError` (403) but can still
+        :meth:`list` the catalogue.
+
         Without ``version`` this is the newest published version of that name —
         which is also what a create naming the unpinned ``namespace/name``
         resolves to. :attr:`~mandala_computer.PublishedTemplate.versions` lists
@@ -1613,6 +1639,10 @@ class Builds:
     a :class:`~mandala_computer.PermissionDeniedError` (403) — starting,
     listing, reading, polling, streaming and waiting alike. Such a key launches
     a computer from a published template by its ref instead.
+
+    The member role or higher is needed too, reads included: a viewer is refused
+    every method here with the same error, and a role lowered to viewer while
+    :meth:`events` is open or :meth:`wait` is polling ends it.
     """
 
     def __init__(self, transport: Transport) -> None:
@@ -1669,6 +1699,14 @@ class Builds:
           Waiting does not clear it. Use
           :func:`~mandala_computer.is_transient` (or ``reason``), not the
           exception class, to decide whether to retry.
+        - A :class:`~mandala_computer.PlanLimitError` (402) can mean the storage
+          pool has no room. Each build the account keeps counts its template's
+          ``disk_gb`` against the pool its computers' disks use; retire template
+          versions you no longer launch (:meth:`Templates.retire`) to free
+          theirs.
+        - A :class:`~mandala_computer.RateLimitError` (429) means another of the
+          account's builds is running, or the plan's builds for a rolling day
+          are used up; the message says which.
 
         ``no_reuse`` builds again even when an image already carries this
         document's build digest. Identical documents normally share an image,
@@ -1718,7 +1756,11 @@ class Builds:
         return Listing.of([TemplateBuild.from_api(b) for b in data or []], incomplete)
 
     def get(self, build_id: str) -> TemplateBuild:
-        """What became of one build. ``error`` says why a failed one failed."""
+        """What became of one build. ``error`` says why a failed one failed.
+
+        The build's output inside ``error`` is kept for 90 days after it
+        finished.
+        """
         return TemplateBuild.from_api(self._t.json_object("GET", _api.build(build_id)))
 
     def cancel(self, build_id: str) -> TemplateBuild:
@@ -1750,7 +1792,8 @@ class Builds:
         The polling half; :meth:`events` is the same record as a stream. Use
         this for anything that reconnects, restarts, or cannot hold a socket
         open. It stays readable after the build has finished, so a program that
-        was not attached at the time can still see which step failed.
+        was not attached at the time can still see which step failed. The
+        build's output is kept for 90 days after it finished.
         """
         data = self._t.json_object(
             "GET", _api.build_action(build_id, "progress"), timeout_cap=timeout_cap
@@ -3410,8 +3453,9 @@ class AgentThreads:
     it was sent with ``store=False``, and its
     :attr:`~mandala_computer.AgentResult.thread_id` continues it. Threads are
     deleted with their computer, follow it to another workspace, and an account
-    keeps its 1000 most recently used: a new one takes the place of the one
-    used longest ago.
+    keeps 1000: a new one replaces the least recently used that this key could
+    delete, never one a schedule continues, and when there is none the run is
+    not kept and has no ``thread_id``, so delete threads you no longer need.
 
     Members and owners may read and delete them; a viewer is refused with
     :class:`~mandala_computer.PermissionDeniedError`, since a prompt is where

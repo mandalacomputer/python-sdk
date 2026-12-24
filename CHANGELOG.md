@@ -11,6 +11,34 @@ This is the summary you read to decide whether to upgrade.
 
 ### Fixed
 
+- `wait_until_running()`, `wait_for_guest()` and `launch()` (sync and async)
+  raise at once when a macOS computer that was booting reads `stopped` or
+  `suspended`: its boot failed, or it was stopped. They used to poll for the
+  whole timeout and report it as still stopped.
+- The message of a `GatewayTimeoutError`, the docstrings and the README no longer
+  say that the hosted API ends a silent request after about two minutes. It waits
+  for `exec()` up to its `timeout` and for `agent_once()` until the run ends; only
+  a proxy on the way or a client-side timeout ends one sooner.
+- Documentation for macOS computers: `building` while one boots (allow about five
+  minutes), secrets at create and where their files are, screenshots that ignore
+  every shaping parameter, a snapshot or a clone that needs a stopped computer
+  with no saved session, the 507 that `suspend()` can raise, and a screen size
+  that is not chosen at create.
+- Documentation for `exec()` and `start_exec()`: a Windows command must be a
+  single line, and `start_exec()`, `open()` and `desktop=True` work on Linux
+  computers only.
+- Documentation for snapshots and schedules: the 503 from `snapshots.delete()`
+  that means nothing was deleted, when a schedule's window is captured late,
+  tomorrow or not at all, and what `retention()` reads on a trial or on pay as
+  you go.
+- Documentation for templates and builds: the member role they need, how kept
+  builds use the storage pool, the daily build allowance, the 90 days a build's
+  output is kept, and when `Template.desktop` is `None`.
+- Documentation corrected for: a `close` that leaves a window open, a computer
+  that must stay stopped while `relocate()` moves it, time limits on file
+  transfers, the 1000-thread limit, retained results and artifacts removed before
+  `expires_at`, why an agent schedule pauses itself, and idle suspension, which a
+  host can have switched off.
 - `context=True` on a click, a keystroke, `type()` or `input_batch()` on a macOS
   computer (sync and async) no longer raises `MandalaError` after the action was
   carried out. It returns an `InputContext` with `windows=None` and an `error`,

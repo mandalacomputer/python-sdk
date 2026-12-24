@@ -4462,9 +4462,9 @@ def test_a_long_exec_waits_as_long_as_it_asked_to(client: mc.Client) -> None:
     client abandoned a 300-second command at 60 — while the command carried on
     running in the guest with its output and its exit code going nowhere.
 
-    What this does NOT establish is that the command survives that long. A proxy
-    in front of the platform gives up at about two minutes whatever was asked
-    for; see test_a_proxy_giving_up_is_not_reported_as_a_bare_status.
+    What this does NOT establish is that the request survives that long: a proxy
+    on the way may give up first. See
+    test_a_proxy_giving_up_is_not_reported_as_a_bare_status.
     """
     route = respx.post(f"{BASE}/computers/vm-1/exec").mock(
         httpx.Response(200, json={"exit_code": 0, "stdout_b64": "", "stderr_b64": ""})
@@ -5824,13 +5824,10 @@ def test_set_schedule_reads_its_own_answer(client: mc.Client) -> None:
 def test_a_proxy_giving_up_is_not_reported_as_a_bare_status(client: mc.Client) -> None:
     """524 is a hop in front of the platform, and says so.
 
-    Measured against app.mandala.computer on 2026-08-20: `sleep 110` with
-    timeout=230 returned normally at 110.6s, while `sleep 130` died at 125.2s
-    with timeout=300. The hosted proxy can end the wait before the requested
-    timeout. Cloudflare content-negotiates that
-    error page, so a client asking for JSON (which every request here does) gets
-    an EMPTY body, which left `str(e)` reading "HTTP 524" and named nothing a
-    caller could act on.
+    A proxy on the way can end the wait before the requested timeout.
+    Cloudflare content-negotiates that error page, so a client asking for JSON
+    (which every request here does) gets an EMPTY body, which left `str(e)`
+    reading "HTTP 524" and named nothing a caller could act on.
     """
     respx.post(f"{BASE}/computers/vm-1/exec").mock(httpx.Response(524, content=b""))
     with pytest.raises(mc.GatewayTimeoutError) as e:
@@ -5841,7 +5838,11 @@ def test_a_proxy_giving_up_is_not_reported_as_a_bare_status(client: mc.Client) -
     # the command outlived the request, and what to use instead.
     assert "proxy" in str(e.value)
     assert "outlived the request" in str(e.value)
-    assert "start_exec()" in str(e.value)
+    assert "start_exec() is the way" in str(e.value)
+    # The limit is that proxy's own: the message names none, and start_exec()
+    # is offered only where it works.
+    assert "minutes" not in str(e.value)
+    assert "on a Linux computer" in str(e.value)
 
 
 @respx.mock

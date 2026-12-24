@@ -1032,9 +1032,11 @@ class Template:
     ref: str | None = field(default=None, kw_only=True)
     #: Desktop protocol advertised by the template, or ``None`` when absent.
     #: ``raw`` preserves the response; the SDK does not synthesize a protocol.
-    #: For Linux, the server uses X11 when the value is omitted or empty;
-    #: only explicit ``wayland`` selects Wayland. The SDK uses the same public
-    #: window and clipboard routes for both protocols.
+    #: For a Linux template Mandala publishes, ``None`` means X11, or a host too
+    #: old to say. It is always ``None`` on a template you published, even a
+    #: Wayland one: read ``spec.desktop`` in its document, or
+    #: :attr:`Computer.desktop` on a computer created from it. The SDK uses the
+    #: same public window and clipboard routes for both protocols.
     desktop: str | None = field(default=None, kw_only=True)
     #: Icon advertised by the template, or ``None`` when absent.
     icon: str | None = field(default=None, kw_only=True)
@@ -1609,7 +1611,9 @@ class Snapshot:
     #: :meth:`~mandala_computer.Snapshots.clone` of it comes up as. Worth
     #: reading before cloning: a snapshot carries its own sizing rather than
     #: the source computer's current one, so a computer resized after the
-    #: capture clones back to what it was, not to what it is.
+    #: capture clones back to what it was, not to what it is. ``resolution`` is
+    #: not recorded for a macOS computer's snapshot, where it always reads
+    #: ``1280x800x24``.
     os: str = ""
     template: str = ""
     cpu: int = 0
@@ -1792,7 +1796,8 @@ class Schedule:
     being read as a disabled midnight window nobody chose.
     """
 
-    #: Whether a capture is taken in this window.
+    #: Whether automatic captures are switched on. Not a promise of one a day:
+    #: see :meth:`~mandala_computer.Computer.set_schedule`.
     enabled: bool
     #: 0 to 23, in :attr:`tz`.
     hour: int
@@ -1844,12 +1849,15 @@ class Retention:
     at 23:30 on a Sunday in ``America/Chicago`` is Monday in UTC and counts
     toward the following ISO week.
 
-    A zero turns that tier off. All three zero is what an account with no active
-    subscription reads.
+    A zero turns that tier off. All three zero is what an account on no plan, or
+    on a trial, reads; pay as you go has no subscription and still keeps 7 daily.
 
     Only snapshots with :attr:`Snapshot.auto` are ever touched. One you took by
     hand is yours until you delete it, whatever this says — which is also how
-    you keep something past the window.
+    you keep something past the window. Retention is not the only way one can go:
+    a pay-as-you-go account whose balance has been used up for 30 days may, after
+    a warning, have its computers and all their snapshots deleted, these
+    included.
     """
 
     daily: int
@@ -3060,8 +3068,8 @@ class ScreenshotInfo:
     #: The name of the capture this picture was cut from (``X-GC-Capture``),
     #: to pass back as ``capture=`` so a later screenshot is cut from the same
     #: capture rather than from the screen as it is by then. ``None`` on a
-    #: suspended computer's saved picture, which is not a capture, and from a
-    #: platform that does not name its captures.
+    #: suspended computer's saved picture, which is not a capture, on a macOS
+    #: computer, and from a platform that does not name its captures.
     capture: str | None = None
     #: That capture's own ``(width, height)`` in pixels
     #: (``X-GC-Capture-Size``): the pixels a ``region`` of it is measured in,
@@ -3142,9 +3150,9 @@ class WindowResult:
     routinely lands at (305, 229).
 
     It is ``None`` in two different situations, and :attr:`gone` is what tells
-    them apart — ``True`` after a ``close``, which is the action succeeding, and
-    ``False`` when the action happened but the guest could not describe the
-    result.
+    them apart — ``True`` once a ``close`` has closed the window (a close that
+    left it open returns the window), and ``False`` when the action happened but
+    the guest could not describe the result.
     """
 
     window: Window | None
