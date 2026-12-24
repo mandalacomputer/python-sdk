@@ -1506,7 +1506,7 @@ class AsyncComputer(ComputerFields):
     async def wait_for_secrets(
         self, timeout: float = 180.0, poll: float = 2.0, *, expect_secrets: bool = False
     ) -> AsyncComputer:
-        """Await until the secrets bound to this computer have reached its desktop.
+        """Await until no bound secret is on its way to this computer's desktop.
 
         A computer comes back ``running``, and its guest answers, a few seconds
         before its secrets land. See :meth:`Computer.wait_for_secrets`: this is
@@ -3778,7 +3778,9 @@ class AsyncComputer(ComputerFields):
             # is the model provider's too (see :func:`_agent_route_error`). A
             # refusal that arrived mid-run carries what the run had already
             # done; see :func:`_attach_agent_partial`.
-            error = _agent_route_error(exc, funded=model_key is None, base_url=self._t.base_url)
+            error = _agent_route_error(
+                exc, once=True, funded=model_key is None, base_url=self._t.base_url
+            )
             _attach_agent_partial(error, base_url=self._t.base_url)
             if error is exc:
                 raise

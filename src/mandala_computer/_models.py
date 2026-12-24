@@ -2214,8 +2214,8 @@ class UsageTotals:
     #: per ACCOUNT, so these lines cover the whole account and would name
     #: computers outside such a key's scope; the platform withholds them and
     #: sends the account-wide totals either way.
-    #: :attr:`UsageReport.breakdown` is how to tell "no computers ran" from
-    #: "this key may not see which did".
+    #: :attr:`UsageReport.breakdown` is how to tell "no metered computers
+    #: ran" from "this key may not see which did".
     computers: tuple[ComputerUsage, ...]
 
     @classmethod
@@ -2300,9 +2300,10 @@ class UsageReport:
             degraded=_wire(d, "degraded") in (_Wire.TRUE, _Wire.MALFORMED),
             unmetered=_wire(d, "unmetered") in (_Wire.TRUE, _Wire.MALFORMED),
             # Presence, not emptiness. The platform drops the key for a scoped
-            # credential and sends ``[]`` for an account that ran nothing, and
-            # those are different answers: one is "you may not see this", the
-            # other is "there was nothing to see".
+            # credential and sends ``[]`` for an account that ran no metered
+            # computer (macOS computers are never listed), and those are
+            # different answers: one is "you may not see this", the other is
+            # "there was nothing to see".
             breakdown=isinstance(totals.get("computers"), list),
             reported_through=None if reported is None else _text(reported),
             raw=dict(d),
@@ -4772,12 +4773,16 @@ def _binding_name(
 class SecretBinding:
     """One secret a computer is bound to, as the platform records it.
 
-    ``revision_id`` is the revision last delivered to the computer: every start
-    from stopped, and every restart on Linux, delivers the secret's latest value
-    and moves it there, and so does a replaced value that reaches the running
-    computer live — sent asynchronously and best-effort, so it may not. On a
-    macOS computer only a start from stopped delivers. Exactly one of ``env`` and
-    ``file`` is set. Names and revisions only: no value is ever returned.
+    ``revision_id`` is the revision last delivered to the computer or, until one
+    has been delivered since it was bound, the one recorded at binding; read
+    :attr:`~mandala_computer.Computer.secrets_applied` and
+    :attr:`~mandala_computer.Computer.secrets_pending` for what was delivered.
+    Every start from stopped, and every restart on Linux, delivers the secret's
+    latest value and moves it there, and so does a replaced value that reaches
+    the running computer live — sent asynchronously and best-effort, so it may
+    not. On a macOS computer only a start from stopped delivers. Exactly one of
+    ``env`` and ``file`` is set. Names and revisions only: no value is ever
+    returned.
     """
 
     secret_id: str

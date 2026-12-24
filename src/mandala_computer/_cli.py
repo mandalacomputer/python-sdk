@@ -1417,6 +1417,16 @@ _TERMINAL_QUERY_START = re.compile(
 )
 
 
+def _unfinished_from(data: bytes, at: int, end: int) -> int:
+    """Where the unfinished sequences that ``data[at:end]`` ends with begin, or
+    ``end`` when it ends with none."""
+    while (esc := data.rfind(b"\x1b", at, end)) >= 0 and _TERMINAL_QUERY_START.match(
+        data, esc, end
+    ):
+        end = esc
+    return end
+
+
 class _ReplayFilter:
     """Takes the terminal queries out of a session's replayed output.
 
@@ -1424,17 +1434,25 @@ class _ReplayFilter:
     now: the local terminal would answer them all the same, and the shell would
     read the answers as typed input. A sequence split across two frames is held
     until its end arrives; the rest of the output passes as it came.
+
+    An unfinished sequence directly before a query goes with it. The query's own
+    escape had cut it off, and left behind it would join the text after the
+    query, perhaps into a new one.
     """
 
     def __init__(self) -> None:
         self._held = b""
 
     def feed(self, data: bytes) -> bytes:
-        shown = _TERMINAL_QUERY.sub(b"", self._held + data)
-        start = _TERMINAL_QUERY_START.search(shown)
-        end = len(shown) if start is None else start.start()
-        self._held = shown[end:]
-        return shown[:end]
+        data = self._held + data
+        shown: list[bytes] = []
+        at = 0
+        for query in _TERMINAL_QUERY.finditer(data):
+            shown.append(data[at : _unfinished_from(data, at, query.start())])
+            at = query.end()
+        end = _unfinished_from(data, at, len(data))
+        self._held = data[end:]
+        return b"".join(shown) + data[at:end]
 
     def finish(self) -> bytes:
         """What is still held when the replay ends: the start of a sequence

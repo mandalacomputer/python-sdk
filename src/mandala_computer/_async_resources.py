@@ -431,7 +431,7 @@ class AsyncComputers:
             ends_at=ends_at,
             ends_in_hours=ends_in_hours,
         )
-        computer, ex = await self._create(body, idempotency_key)
+        computer, ex, _ = await self._create(body, idempotency_key)
         refusal = _api.end_time_refusal(computer.id, body, computer.raw.get("ends_at"), ex)
         if refusal is not None:
             raise refusal
@@ -439,9 +439,11 @@ class AsyncComputers:
 
     async def _create(
         self, body: Mapping[str, Any], idempotency_key: str | None
-    ) -> tuple[AsyncComputer, _api.Exchange]:
+    ) -> tuple[AsyncComputer, _api.Exchange, bool]:
         """:meth:`create`, also saying how the request went: when, by
-        which clocks, and whether the answer replayed an earlier call's."""
+        which clocks, and whether the answer replayed an earlier call's; and
+        whether the computer was read just now, through the operation a replay
+        named, rather than taken from the answer."""
         sent = _api.idempotency_headers(idempotency_key)
         start = _api.exchange_start()
         data, headers = await self._t.json_object_with_headers(
@@ -458,7 +460,7 @@ class AsyncComputers:
                 raise
         else:
             record = _api.computer_record(data, "POST", _api.COMPUTERS)
-        return AsyncComputer(self._t, record), _api.exchange_end(start, headers)
+        return AsyncComputer(self._t, record), _api.exchange_end(start, headers), made is not None
 
     async def launch(
         self,
@@ -556,6 +558,11 @@ class AsyncComputers:
         :class:`~mandala_computer.MandalaError` names it instead. Call
         ``start()`` on it if you still want it running. That includes
         ``start=False`` with an end time.
+
+        A macOS computer that launch reads as ``building`` and then ``stopped`` or
+        ``suspended`` has failed to boot: that raises, and launch does not start
+        it again. With ``start=False``, ``building`` can be the disk still being
+        copied, so launch does start it.
         """
         check_wait_args(timeout, poll)
         body = _api.create_body(
@@ -577,7 +584,7 @@ class AsyncComputers:
         )
         # See the sync twin: the create's key, settled before the create.
         launch_key = _api.idempotency_headers(idempotency_key)[_api.IDEMPOTENCY_KEY_HEADER]
-        computer, ex = await self._create(body, launch_key)
+        computer, ex, read_afresh = await self._create(body, launch_key)
         replayed = ex.replayed
         # A replayed answer is the first call's, and says nothing of the end
         # time now; that is checked below, once the computer has been read.
@@ -604,7 +611,7 @@ class AsyncComputers:
             # attempt's, so nothing is read from it until a fresh read.
             stale = replayed
             start_admitted = not stale and _launch_start_admitted(computer.raw)
-            booting = False
+            booting = read_afresh and computer._macos_booting()
             delay = 0.0
             while True:
                 if not stale:
@@ -618,7 +625,7 @@ class AsyncComputers:
                     status = computer.raw.get("status")
                     if isinstance(status, str) and status in ("running", "stopped", "suspended"):
                         break
-                    booting = computer._macos_booting()
+                    booting = booting or computer._macos_booting()
                 # Immediate transports may never yield; zero-delay polls must still do so.
                 await asyncio.sleep(min(delay, remaining()))
                 try:
@@ -653,7 +660,10 @@ class AsyncComputers:
                 and computer.status in ("stopped", "suspended")
                 and (
                     computer._nothing_admitted()
-                    or (not start and "running_ram_mb" not in computer.raw)
+                    or (
+                        "running_ram_mb" not in computer.raw
+                        and (not start or (computer.os == "macos" and replayed and not booting))
+                    )
                 )
             ):
                 # A computer asked to end at a time is never started here: found

@@ -136,8 +136,9 @@ FILE_PART_SIZE = 8 * 1024 * 1024
 #: is in the listing.
 #:
 #: Its siblings were measured on the same fleet and are nowhere near it: clone
-#: is copy-on-write (0.1s), restore is a disk swap (2.4s), delete is 0.7s. They
-#: were never widened and are not waits.
+#: is copy-on-write (0.1s), restore is a disk swap (2.4s), delete is 0.7s. Clone
+#: and delete keep the default. Restore is given its own timeout, because some
+#: restores are answered only once they have finished.
 SNAPSHOT_WAIT_TIMEOUT = 1800.0
 
 #: How often that wait asks the listing again.
@@ -225,11 +226,10 @@ _STATUS_ERRORS = {
     # surface that is not a fault: nothing is broken from the caller's side, the
     # platform is declining to hand over a list it knows is incomplete.
     503: UnavailableError,
-    # Neither of these is the platform's answer. Both are a hop in front of it
-    # saying it waited long enough — 504 from an ordinary proxy, 524 from
-    # Cloudflare. Same class because they are the same event to a caller, and
-    # because which one arrives depends on which hop gave up first rather than
-    # on anything they did.
+    # A 504 is the platform's own deadline when its body carries the platform's
+    # error, and otherwise a proxy's on the way; a 524 is always a proxy's. Same
+    # class because they are the same event to a caller: the wait ended, and the
+    # work may have happened.
     504: GatewayTimeoutError,
     524: GatewayTimeoutError,
     # The rest of what an edge answers on its own, and the opposite event to the

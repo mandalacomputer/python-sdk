@@ -824,6 +824,51 @@ def test_any_429_on_agent_once_after_steps_is_not_transient(computer: mc.Compute
     assert raised.value.limit is not None
 
 
+class CutShort(httpx.SyncByteStream, httpx.AsyncByteStream):
+    """A body that breaks off after the step it lists."""
+
+    sent = b'{"error": "rate limited", "steps_taken": [{"n": 1}]'
+
+    def __iter__(self) -> Any:
+        yield self.sent
+        raise httpx.ReadError("body cut short")
+
+    async def __aiter__(self) -> Any:
+        yield self.sent
+        raise httpx.ReadError("body cut short")
+
+
+@respx.mock
+def test_a_429_on_agent_once_whose_body_was_cut_short_is_not_transient(
+    computer: mc.Computer,
+) -> None:
+    """The lost body may have listed steps, as this one did."""
+    respx.post(AGENT).mock(return_value=httpx.Response(429, stream=CutShort()))
+    with pytest.raises(mc.RateLimitError) as raised:
+        computer.agent_once("do the thing", model_key=KEY)
+    assert mc.is_transient(raised.value) is False
+
+
+@respx.mock
+async def test_an_async_429_on_agent_once_whose_body_was_cut_short_is_not_transient() -> None:
+    respx.post(AGENT).mock(return_value=httpx.Response(429, stream=CutShort()))
+    async with mc.AsyncClient("gck_test", base_url=BASE) as client:
+        with pytest.raises(mc.RateLimitError) as raised:
+            await mc.AsyncComputer(client._t, COMPUTER).agent_once("do the thing", model_key=KEY)
+    assert mc.is_transient(raised.value) is False
+
+
+@respx.mock
+def test_a_429_that_opens_no_stream_is_transient_even_when_cut_short(
+    computer: mc.Computer,
+) -> None:
+    """It came before the run, so there are no steps to repeat."""
+    respx.post(AGENT).mock(return_value=httpx.Response(429, stream=CutShort()))
+    with pytest.raises(mc.RateLimitError) as raised:
+        computer.agent("do the thing", model_key=KEY)
+    assert mc.is_transient(raised.value) is True
+
+
 @respx.mock
 @pytest.mark.parametrize(
     "frames",

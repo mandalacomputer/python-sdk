@@ -14,8 +14,8 @@ three things a client can get wrong about them:
   round trip
 - the caveats, because a total that is quietly short reads exactly like a total
   that is right, and only the flags say otherwise
-- the withheld breakdown, because "no computers ran" and "this key may not see
-  which did" arrive as the same empty list unless something separates them
+- the withheld breakdown, because "no metered computers ran" and "this key may
+  not see which did" arrive as the same empty list unless something separates them
 
 Both halves of the client, because both have the method and
 :mod:`tests.test_parity` only proves the signatures match — not that the async

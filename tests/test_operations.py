@@ -802,13 +802,33 @@ async def test_async_restore_cancelled_during_a_poll_is_reraised_with_the_key() 
         assert err.ack.accepted is True
 
 
+async def until(event: asyncio.Event, task: asyncio.Task[None]) -> None:
+    """Wait for ``event``, which ``task`` leads to. Raises what ``task`` raised if
+    it ends first, and fails after five seconds."""
+    waiter = asyncio.create_task(event.wait())
+    try:
+        await asyncio.wait({task, waiter}, timeout=5, return_when=asyncio.FIRST_COMPLETED)
+        if not event.is_set():
+            if task.done():
+                await task
+            else:
+                task.cancel()
+            pytest.fail("the task never got as far as the request")
+    finally:
+        waiter.cancel()
+
+
 async def test_async_restore_cancelled_between_polls_is_reraised_with_the_key() -> None:
     caught: list[BaseException] = []
     with respx.mock:
         respx.post(RESTORE_URL).mock(return_value=accepted())
-        ops = respx.get(f"{BASE}/operations/{OP_ID}").mock(
-            return_value=httpx.Response(200, json=RESTORE_RUNNING)
-        )
+        polled = asyncio.Event()
+
+        def poll(_request: httpx.Request) -> httpx.Response:
+            polled.set()
+            return httpx.Response(200, json=RESTORE_RUNNING)
+
+        ops = respx.get(f"{BASE}/operations/{OP_ID}").mock(side_effect=poll)
 
         async def restoring() -> None:
             try:
@@ -818,8 +838,7 @@ async def test_async_restore_cancelled_between_polls_is_reraised_with_the_key() 
                 raise
 
         task = asyncio.create_task(restoring())
-        while ops.call_count == 0:
-            await asyncio.sleep(0.001)
+        await until(polled, task)
         await asyncio.sleep(0.01)  # into the sleep between polls
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -831,14 +850,34 @@ async def test_async_restore_cancelled_between_polls_is_reraised_with_the_key() 
 
 
 @pytest.mark.parametrize("wait", [True, False])
+@respx.mock
+async def test_async_restore_interrupted_before_any_answer_is_reraised_with_only_the_key(
+    wait: bool,
+) -> None:
+    sent: list[str] = []
+
+    def interrupted(request: httpx.Request) -> httpx.Response:
+        sent.append(request.headers["Idempotency-Key"])
+        raise KeyboardInterrupt
+
+    respx.post(RESTORE_URL).mock(side_effect=interrupted)
+    with pytest.raises(KeyboardInterrupt) as caught:
+        await aclient().snapshots.restore("snap-1", wait=wait)
+    assert type(caught.value) is KeyboardInterrupt
+    assert vars(caught.value) == {"idempotency_key": sent[0]}
+
+
+@pytest.mark.parametrize("wait", [True, False])
 async def test_async_restore_cancelled_before_any_answer_is_reraised_with_only_the_key(
     wait: bool,
 ) -> None:
     caught: list[BaseException] = []
     sent: list[str] = []
+    reached = asyncio.Event()
 
     async def held(request: httpx.Request) -> httpx.Response:
         sent.append(request.headers["Idempotency-Key"])
+        reached.set()
         await asyncio.sleep(30)
         return finished()
 
@@ -852,8 +891,7 @@ async def test_async_restore_cancelled_before_any_answer_is_reraised_with_only_t
     with respx.mock:
         respx.post(RESTORE_URL).mock(side_effect=held)
         task = asyncio.create_task(restoring())
-        while not sent:
-            await asyncio.sleep(0.001)
+        await until(reached, task)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
