@@ -81,13 +81,14 @@ class MandalaError(Exception):
     #: went without doing it twice: the first call's answer once it has
     #: finished. After ``idempotency_outcome_unknown``, or a ``5xx`` that names
     #: an :attr:`APIError.operation_id`, the key is spent and never gives the
-    #: answer: every resend is a ``409`` ``idempotency_outcome_unknown``. Read
-    #: the computer instead, or the operation (that id, or
-    #: ``operations.list(idempotency_key=...)``), to see whether it took effect.
-    #: A ``5xx`` that names no operation may have been refused before the call
-    #: was sent anywhere, which releases the key, and a resend under it is
-    #: carried out. So resending the same call under the same key is safe after
-    #: any ``5xx``: it is either carried out once or answered ``409``.
+    #: answer: every resend is a ``409`` ``idempotency_outcome_unknown`` —
+    #: except a create or clone, whose key returns the computer once the
+    #: platform has learnt which one the call made. Read the computer instead,
+    #: or the operation (that id, or ``operations.list(idempotency_key=...)``),
+    #: to see whether it took effect. A ``5xx`` that names no operation may have
+    #: been refused before the call was sent anywhere, which releases the key,
+    #: and a resend under it is carried out. So resending the same call under
+    #: the same key is safe after any ``5xx``: it is never carried out twice.
     idempotency_key: str | None = None
 
     @property
@@ -396,10 +397,12 @@ class PermissionDeniedError(APIError):
     suspended.
 
     :attr:`~APIError.code` ``MACOS_LICENCE_REQUIRED`` is a macOS computer
-    asked to come up (a start, restart, restore or resume) on an account that
-    has not accepted Apple's macOS licence. An owner of the account accepts it
-    on the Billing page; the same request then succeeds. Sending it again
-    before that is refused the same way.
+    asked to come up (a start, restart, restore or resume), or a clone of a
+    computer or snapshot on a Mac, on an account that has not accepted Apple's
+    macOS licence. An owner of the account accepts it on the Billing page; the
+    same request then succeeds. Sending it again before that is refused the same
+    way. A clone on a Mac no longer assigned to the account is refused with no
+    ``code``; sending it again does not help.
 
     ``MACOS_PLAN_REQUIRED`` is a macOS computer asked to come up on an account
     whose plan is not one macOS runs on (pay as you go, or the Internal plan).
@@ -757,9 +760,16 @@ class RangeNotSatisfiableError(APIError):
 
 
 class GatewayTimeoutError(APIError):
-    """A proxy in front of the platform gave up before the platform answered (504, 524).
+    """A deadline passed before an answer came (504, 524).
 
-    Not the platform refusing anything. What ended was one hop's willingness to
+    Two sources share it. A 504 whose body carries the platform's error is the
+    platform's own deadline: a window action the computer accepted but did not
+    report on, or an artifact read, capture or delete, or a result capture, that
+    ran past its time limit. It may already have happened, so check the current
+    state before sending it again. A 524, or a 504 with no such body, is a proxy
+    that gave up before the platform answered.
+
+    The rest of this is about the proxy. What ended was one hop's willingness to
     hold the connection open with no response crossing it, so anything the
     request had already set going carries on without it.
 
@@ -888,9 +898,12 @@ class RateLimitError(APIError):
     Every route on this surface is metered, including the ones that go on to
     answer 404 — the meter runs before the allowlist, the role gate and the
     forward, so a burst of anything counts against the same budget. The budget
-    is generous (a plan's ``apiRatePerMin``, in the low thousands even at the
-    bottom of the range), which is why hitting this usually means a loop with no
-    sleep in it rather than real load.
+    is counted in cost units, not requests: a plain read costs 1, a listing or a
+    call into a computer (``exec()``, ``screenshot()``, input) 5, a power change
+    or file transfer 10, ``usage.read()`` or ``credits.read()`` 25, a snapshot
+    50, and a create, clone, restore, move, template build or agent start 100.
+    One API key gets half of the account's budget, and :attr:`limit` and
+    :attr:`remaining` are in these units.
 
     Its own class rather than a bare :class:`APIError` because the remedy is to
     slow the request cadence:
@@ -1005,13 +1018,10 @@ class ConflictError(APIError):
     - a snapshot of it is being taken, or one is already being taken
     - it is already being deleted
     - a snapshot being deleted is one another is chaining onto
-    - a purge was confirmed against a set of snapshots that has since changed
     - the guest agent has not answered yet, in the first seconds of a start —
       so retrying is the remedy, and giving up here abandons a machine that was
       about to answer
     - another operation is holding that computer's guest agent
-    - a restart was asked of a computer with a suspended session, or a suspend
-      of one that is not running
     - something is driving the guest at the moment a suspend was asked for, or
       a suspend has committed to the computer a request just arrived for — the
       retry resumes it, which is what the caller wanted
@@ -1046,7 +1056,11 @@ class ConflictError(APIError):
     - A seventeenth background command on one computer answers 409 with no
       ``reason``. The sixteen already running may be long-lived servers, so
       waiting does not necessarily help: stop one of the handles you hold.
-
+    - A delete confirmed with ``expect`` against a set of snapshots that has
+      since changed: read the holdings again and confirm the new fingerprint.
+    - A restart of a suspended computer (start it to resume the session, or stop
+      it to discard it), and a suspend of one that is not running (start it
+      first).
     - Public URL refusals: ``LABEL_TAKEN`` (the label is taken, blocked, or
       was ever another account's) and ``PUBLIC_URL_LIMIT`` (the computer has as
       many as its plan allows). Webhooks at the account's subscription cap, a

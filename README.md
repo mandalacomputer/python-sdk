@@ -3168,17 +3168,26 @@ hook = client.webhooks.create(
 print(hook.secret)  # whsec_… — shown ONCE. Store it now.
 ```
 
+macOS computers send no webhook events at all: a subscription that names one is
+accepted and receives nothing for it, so poll the computer instead. Windows
+computers never send `window.*`, `clipboard.changed`, `computer.ready` or
+`process.exited`; they do send the other `computer.*` types. Events reported from
+inside the computer (`source` `"guest"`) reach webhooks at a limited rate per
+computer, and one whose `data` is over 16 KiB is not sent; both still reach the
+stream.
+
 The secret is not readable again. `client.webhooks.rotate(hook.id)` mints
 another and answers it the same way, and the old one goes on being honoured for
 24 hours, during which every delivery carries two signatures.
 
-What arrives at the endpoint is the event object exactly as the stream frames
-it — `type`, `at`, `computer`, `seq`, `cursor`, `source`, `data` — byte for
-byte, with nothing wrapped around it. `cursor` is the bridge back to the stream:
-a job woken by `process.exited` that wants everything since can open
-`c.events(since=event["cursor"])`. The request carries the three
-[Standard Webhooks](https://www.standardwebhooks.com) headers, and `verify` is
-what a receiver calls on them:
+What arrives at the endpoint is the event object exactly as the stream frames it
+— `type`, `at`, `computer`, `seq`, `cursor`, `source`, `data` — byte for byte,
+with nothing wrapped around it. `data` is left out of an event that has none, and
+a test delivery (`type` `webhook.test`) has neither `seq` nor `cursor`. `cursor`
+is the bridge back to the stream: a job woken by `process.exited` that wants
+everything since can open `c.events(since=event["cursor"])`. The request carries
+the three [Standard Webhooks](https://www.standardwebhooks.com) headers, and
+`verify` is what a receiver calls on them:
 
 ```python
 import json
@@ -3336,9 +3345,18 @@ stays with the account: no other account can ever take it, and the account may
 use it again unless the platform has blocked it. A port outside 1 to 65535,
 port 22, an empty label or another `access` is a `ValueError` before any
 request. The listing comes back whether or not the URLs can answer:
-`enabled=False`, with a `reason`, where public URLs are off or the plan includes
-none. How many a computer may have is `limit`. The async client has the same
-methods.
+`enabled=False`, with a `reason`, where public URLs are off, the plan includes
+none, or the computer runs macOS, which does not support them. How many a
+computer may have is `limit`. The async client has the same methods.
+
+A URL serves a running computer. While the computer is stopped or suspended it
+answers `503`, and traffic never starts or resumes it; a port nothing listens on
+is a `503` too. The app has 100 seconds to start answering, and any request still
+open after five minutes is ended, WebSockets and event streams included, so
+clients must reconnect. For an account created in the last 14 days, a browser
+sees a warning page first; an agent driving a browser skips it by sending the
+request header `mandala-skip-warning` with any value. The API reference lists the
+size, concurrency and rate limits.
 
 The platform's refusals keep its `code` on `APIError.code`:
 
@@ -3347,6 +3365,7 @@ The platform's refusals keep its `code` on `APIError.code`:
 | `LABEL_TAKEN` | 409 `ConflictError` | the label is taken: by another URL, by the platform's block, or because another account has ever held it. Choose another |
 | `PUBLIC_URL_LIMIT` | 409 `ConflictError` | the computer has as many as its plan allows (`limit`) |
 | `WORKSPACE_MOVING` | 409 `ConflictError` | the computer's workspace change is unsettled. With `reason: "contention"` it clears once the move finishes; with `reason: "unsupported"` check the change in the dashboard |
+| `UNSUPPORTED_ON_MACOS` | 409 `ConflictError` | creating or changing a URL on a macOS computer, which does not support them. Final; listing and deleting still work |
 | `INVALID_LABEL`, `INVALID_PORT`, `INVALID_ACCESS` | 400 `APIError` | the label is reserved or reads as the platform's or another company's address, or a value the SDK did not catch first |
 | `PLAN_REQUIRED` | 402 `PlanLimitError` | the account's plan includes no public URLs |
 | `PUBLIC_ACCESS_REQUIRES_PLAN` | 402 `PlanLimitError` | trials support private URLs only; use private access or choose a paid plan |
@@ -3355,9 +3374,9 @@ The platform's refusals keep its `code` on `APIError.code`:
 | `RATE_LIMITED` | 429 `RateLimitError` | too many made by this account in the last 24 hours, deleted ones included; `retry_after` says when to try again |
 
 `is_transient()` answers `False` for `LABEL_TAKEN`, `PUBLIC_URL_LIMIT`,
-`PUBLIC_URLS_BLOCKED` and `PUBLIC_URLS_DISABLED`, and for a `WORKSPACE_MOVING`
-that says `unsupported`; `True` for `RATE_LIMITED` and a `WORKSPACE_MOVING` move
-in progress.
+`UNSUPPORTED_ON_MACOS`, `PUBLIC_URLS_BLOCKED` and `PUBLIC_URLS_DISABLED`, and for
+a `WORKSPACE_MOVING` that says `unsupported`; `True` for `RATE_LIMITED` and a
+`WORKSPACE_MOVING` move in progress.
 
 ### Credential gateway
 
@@ -3480,7 +3499,8 @@ only read them. `set()` reads again and retries up to three times when the name
 or its revision moves under it, and never re-sends a 503.
 
 Bind secrets to a computer at create, or later, as an environment variable in
-the desktop session or as a file under `/run/mandala-secrets/user/files`:
+the desktop session or as a file under `/run/mandala-secrets/user/files`
+(`/var/run/mandala-secrets/files` on macOS):
 
 ```python
 key = client.secrets.set("OPENAI_API_KEY", os.environ["OPENAI_API_KEY"])
@@ -3502,7 +3522,7 @@ plain.start()
 plain.wait_for_secrets()  # running comes a few seconds before the values land
 
 # A bound computer's list is replaced whole, against the version read; the new
-# values arrive at its next start or restart.
+# values arrive when it next starts from stopped or, on Linux, restarts.
 bound = c.secrets()
 c.set_secrets([{"secret_id": key.id, "env": "OPENAI_API_KEY"}], version=bound.version)
 ```
@@ -3511,10 +3531,10 @@ A create always binds each secret's latest revision, so a create or launch
 binding naming a `revision_id` raises `ValueError` before anything is sent, as
 the platform would refuse it. `revision_id` is for a rebind with `set_secrets`.
 
-A replaced value is sent to a running computer asynchronously and on a
+A replaced value is sent to a running Linux computer asynchronously and on a
 best-effort basis — to a file binding always, and to an environment binding for
-new shells on images that support it — and the answer does not say whether it
-landed. The computer does:
+new shells and every `exec`, plain or `desktop=True`, on images that support
+it — and the answer does not say whether it landed. The computer does:
 
 ```python
 c.refresh()
@@ -3526,10 +3546,30 @@ c.secrets_delivering  # True while values are on their way in; wait_for_secrets(
 ```
 
 `secrets_pending` is three answers on purpose: `None` means unknown, and is
-never folded into `False`. A start or a restart always delivers the latest
-values. Deleting a secret does not recall a value already delivered, but nothing
-more is delivered after it, so a computer still bound to it cannot start again
-until the binding is removed.
+never folded into `False`. A start from stopped, or a restart on Linux, always
+delivers the latest values. Starting a suspended computer delivers nothing: it
+resumes with the values it already held. `stop()` then `start()` delivers the
+latest but discards the suspended session. To keep its open work, resume it, save
+the work to disk, and only then `restart()` it (on macOS, `stop()` and `start()`):
+that ends the running programs.
+
+A running macOS computer is never sent a new or replaced value, and `restart()`
+on one raises `ConflictError` (`reason == "unsupported"`) while any secret is
+bound: `stop()` then `start()` delivers the latest. A binding removed or renamed
+there is deleted from the running computer at once.
+
+Deleting a secret does not recall a value already delivered, but nothing more is
+delivered after it, so a computer still bound to it cannot start again until the
+binding is removed. Unbinding first does not save memory: a suspended session or
+memory snapshot saved while the secret was bound can never be resumed or restored
+after the delete. So before you delete the old secret of a suspended computer,
+resume it and save the open work, then bind the new secret and restart it (on
+macOS, `stop()` and `start()`). The restart ends the programs that were running:
+resuming only gives you the chance to save. Nothing does the same for a memory snapshot: it
+needs the old secret however the computer is rebound, so keep that secret for as
+long as you may want to restore the snapshot. A computer whose egress proxy signs
+in with the secret has every new connection refused until its proxy is saved
+naming a secret that exists.
 
 `mandala-py secrets list | set NAME | rm NAME` does the same from a shell; see
 [the CLI](#the-mandala-py-cli).
@@ -3678,11 +3718,14 @@ with the platform's `code` (`start_failed`, `build_failed`, `computer_gone`,
 sentence as `detail`. `resize_not_applied` is a move that landed at the old
 size: the computer has moved, and a plain `resize` finishes the job.
 
-**`succeeded` is not a booted desktop.** It means the platform finished its
-step — a started guest, a copied disk, a landed move. Most operations are
-already `succeeded` when their call returns; a clone is `running` until its disk
-is copied, and a move until it lands. Keep `wait_for_guest()` for a desktop
-that answers; see [Readiness](#readiness).
+**`succeeded` is not a booted desktop.** It means the platform finished its step
+— a started guest, a copied disk, a landed move. Most operations are already
+`succeeded` when their call returns; a clone is `running` until its disk is
+copied, a macOS create until its boot ends (`succeeded` even if the boot failed:
+read the computer's status), a snapshot restore accepted before it finished until
+it ends, and a move until it lands. A page of operations may show an unfinished
+one as last observed; `operations.get()` brings it up to date. Keep
+`wait_for_guest()` for a desktop that answers; see [Readiness](#readiness).
 
 `client.operations.get(operation_id)` reads one, and
 `client.operations.list(computer_id=..., idempotency_key=..., limit=...,
@@ -3709,11 +3752,12 @@ sent with different arguments is refused with a `422`.
 
 After a `5xx`, look at `err.operation_id`. A `5xx` that names one is an unknown
 outcome: the key is spent, and every resend answers `409
-idempotency_outcome_unknown`, so read that operation or the computer. A `5xx`
-that names none may have been refused before the call was sent anywhere, which
-releases the key, and a resend under it is carried out. So sending the same
-call again under the same key is safe after any `5xx`; sending it under a new
-key is what can do it twice.
+idempotency_outcome_unknown` — except a create or clone, whose key returns the
+computer once the platform has learnt which one the call made — so read that
+operation or the computer. A `5xx` that names none may have been refused before
+the call was sent anywhere, which releases the key, and a resend under it is
+carried out. So sending the same call again under the same key is safe after any
+`5xx`; sending it under a new key is what can do it twice.
 
 A replayed answer (`Idempotent-Replayed: true`) is the stored one with the
 desktop credentials taken out: a replayed create, clone or rename comes back
@@ -4371,10 +4415,11 @@ That permission is off for every key until its holder turns it on in a signed-in
 dashboard session (Settings → Credentials → API keys → the key's menu → **Allow
 managing keys**), and no API call turns it on. Without it each call raises
 `PermissionDeniedError` whose message says exactly that. A key minted here never
-has the permission — asking for one is refused, so the SDK has no argument for
-it — so a leaked manage-keys key cannot pass the permission on. The plain keys
-it minted DO keep working after it is revoked: find them by `minted_by_key_id`
-and revoke them too (the dashboard can do this in one step).
+has the permission — asking for one is refused, so the SDK has no argument for it
+— so a leaked manage-keys key cannot pass the permission on. The SSH keys added
+through a key are removed when it is revoked. The plain keys it minted DO keep
+working after it is revoked: find them by `minted_by_key_id` and revoke them too
+(the dashboard can do this in one step).
 
 Reach follows the key: its holder's own keys only (anybody else's answers like
 an id that does not exist, `NotFoundError`), and a key confined to a workspace
@@ -4489,8 +4534,9 @@ not use a saved workspace default.
 
 What the account has used: running hours weighted by cores and memory, and
 storage held over time. Use this to monitor resource use across a batch of
-computers. These measurements do not add a runtime or storage usage charge to
-the monthly subscription; AI-credit usage is separate.
+computers. On a subscription these measurements add no usage charge; AI-credit
+usage is separate. On pay as you go they are what compute and disk are priced
+from, and `credits.read()` is the record of what was charged.
 
 ```python
 u = client.usage.read()
@@ -4500,7 +4546,9 @@ for c in u.usage.computers:
     print(f"  {c.name or c.id}{' (deleted)' if c.gone else ''}  {c.run_hours}h")
 ```
 
-With no arguments the window is the account's **current billing period**.
+With no arguments the window is the account's **current billing period so far, up
+to its most recent 62 days**. A longer period (an annual plan, a long trial) is
+measured over only its last 62 days: `period` still reports the whole period.
 Name both bounds to inspect a period that has closed:
 
 ```python
@@ -4513,11 +4561,12 @@ client.usage.read(
 ```
 
 One window at a time, and at most 62 days of it: every hypervisor replays its
-ledger a day at a time to answer, so a longer span is refused rather than quietly
-shortened. Records reach back 399 days, so an older period is read by naming both
-bounds rather than by widening one. And send `since` **with** `until` when the
-period has closed — `until` on its own is measured from the current period's
-start, which is after it.
+ledger a day at a time to answer, so a longer window that you name is refused
+rather than quietly shortened (only the default window is capped). Records reach
+back 399 days, so an older period is read by naming both bounds rather than by
+widening one. And send `since` **with** `until` when the period has closed —
+`until` on its own is measured from the current period's start, which is after
+it.
 
 `since` and `until` are sent as `from` and `to`; the other spelling exists
 because `from` is a Python keyword. `from_=` and `to=` are accepted too, as the
@@ -4536,20 +4585,26 @@ quietly too small.
 
 ```python
 if u.degraded or u.unmetered:
-    # Short, and saying so. `degraded` clears when the host comes back;
-    # `unmetered` is a host running a daemon older than the meter and never does.
+    # Short, and saying so. `degraded`: some history could not be read (a later
+    # read may recover it) or was written off (it never clears); `unmetered`: a
+    # host running a daemon older than the meter, which retrying does not fix.
     print("these totals may be low — do not treat them as complete usage")
 ```
 
 This is why the call returns rather than raising, unlike a partial listing below:
 the caveat travels on the same object, so it cannot be missed the way a missing
-row can — and one of the two shortfalls would never clear by retrying.
+row can — and neither shortfall is guaranteed to clear by retrying.
+
+macOS computers are not in these figures: their hours, disk and snapshots are left
+out of every total and of `usage.computers`, and neither flag is set for it. Where
+a Mac is charged for on pay as you go, it is by the UTC day, as a `compute` entry
+in `client.credits.read()`.
 
 Two more fields worth knowing:
 
 - `reported_through` — the last UTC day whose usage has settled for metering, as a
   contiguous prefix. Not a caveat on the totals, which are live and true through
-  `to`; settlement does not imply a usage charge on the subscription.
+  `to`; settlement does not imply a usage charge on a subscription.
   `None` while none of the window has settled.
 - `breakdown` — `False` when the API key is scoped to a workspace. Usage is
   metered per **account**, so `usage.computers` would name computers
@@ -4577,12 +4632,14 @@ for lot in credits.lots:
     print(f"  {lot.kind}: {lot.remaining_micros} micros until {lot.expires_at}")
 ```
 
-`available_micros` is the balance minus debt and the credits held for model
-calls in progress. It can be negative — a model call that overruns the balance
-creates debt, which future grants and top-ups settle first — and it is zero
-while `frozen` is `True` (no plan, or a suspended account; the credits are kept
-but still expire). Monthly plan grants expire at the end of the billing period;
-top-ups 12 months after purchase.
+`available_micros` is the balance minus debt, the credits held for model calls in
+progress, and pay-as-you-go compute priced but not yet charged. It can be
+negative — a model call that overruns the balance creates debt, which future
+grants and top-ups settle first — and it is zero while `frozen` is `True` (no
+plan, or a suspended account; the credits are kept but still expire). Moving to a
+smaller plan, or a plan ending after an upgrade in the same period, can add a
+`clawback` entry and leave debt. Monthly plan grants expire at the end of the
+billing period; top-ups 12 months after purchase.
 
 The journal comes a page at a time. Pass a page's `next_before` as `before=` for
 the next, older one, until it is `None`; `limit=` is 1 to 100 entries a page
@@ -4610,9 +4667,10 @@ ledger with an amount, a flag or a list this client cannot read raises
 
 `billing_mode` says how the account pays: `"subscription"`, `"trial"`, `"payg"`
 or `"none"`, an open set. Pay as you go is not offered to every account. On it,
-`burn_micros_per_hour` is what the account's computers cost now and
-`runway_seconds` how long the balance lasts at that rate, `0` once it has run
-out. Each is `None` on any other mode and from a platform that does not send
+`burn_micros_per_hour` is what the account's computers cost an hour now, macOS
+computers left out (they are charged by the UTC day), and `runway_seconds` how
+long the balance lasts with that burn and any Mac's daily charge, `0` once it has
+run out. Each is `None` on any other mode and from a platform that does not send
 them. One `compute` entry is one host's share of one day, so add them up to get
 the day. A positive runway does not promise a start: a start below the larger of
 $0.25 and a quarter of an hour of what it starts raises
@@ -5001,7 +5059,7 @@ this SDK refuses before it sends anything does not — see [below](#refused-befo
 | `RangeNotSatisfiableError` | 416 — that window names no byte the file has; `size` says how long it is |
 | `RateLimitError` | 429 — too many requests; retry after `retry_after` |
 | `UnavailableError` | 503 — something could not answer now; retry a read, but a change may or may not have happened |
-| `GatewayTimeoutError` | 504/524 — a proxy gave up waiting; the work usually carries on (not for `agent_once()`, whose run is stopped) |
+| `GatewayTimeoutError` | 504/524 — a deadline passed: the platform's own (a window action or an artifact or result operation, with a message) or a proxy's; the work may have happened or may carry on (not for `agent_once()`, whose run is stopped) |
 | `OriginResponseError` | 520 — it was reached; the exchange broke on the way back |
 | `OriginUnreachableError` | 521-523 — a proxy could not reach it; the outcome is unknown, so read state before repeating a change (not in `is_transient`) |
 | `OriginTLSError` | 525/526 — a certificate the two cannot agree on; report it |
@@ -5146,7 +5204,7 @@ policy. None of these has a class of its own, and none is `is_transient()`:
 | `TRIAL_FULL` | 503 | every trial slot is taken. Nothing was sent and nothing used up, so send it again after `retry_after` |
 | `TRIAL_UNAVAILABLE` | 503 | trials are paused right now. Nothing was sent and nothing used up. `trial_unavailable(err)` tells this and `TRIAL_FULL` apart from every other 503 |
 | `STORAGE_OVER_PLAN` | 402 | the account stores more than its plan allows: a create, clone, start, restart, restore or resume (including a call that would wake a suspended computer) is refused until it fits again. Delete snapshots or computers, or choose a larger plan |
-| `MACOS_LICENCE_REQUIRED` | 403 | a macOS computer asked to start, restart, restore or resume on an account that has not accepted Apple's macOS licence: an owner accepts it on the Billing page, then the same request succeeds |
+| `MACOS_LICENCE_REQUIRED` | 403 | a macOS computer asked to start, restart, restore or resume, or a clone of a computer or snapshot on a Mac, on an account that has not accepted Apple's macOS licence: an owner accepts it on the Billing page, then the same request succeeds |
 | `MACOS_PLAN_REQUIRED` | 403 | a macOS computer asked to come up on an account whose plan macOS does not run on (it runs on pay as you go and the Internal plan). Final until the plan changes: sending it again does not help |
 | `store_not_encrypted` | 409 | a create or clone would have placed a new computer on a host not verified right now as encrypting its storage. Nothing was done. A create sent again (same idempotency key) may be placed on another host, so try once or twice, not in a loop; a clone's source is unchanged, and a later retry may work once its host is verified again, or contact support |
 | `store_not_encrypted` | 503 | `builds.start()`: no builder verified as encrypting its storage is taking builds right now. Nothing was sent and no build was charged; sending the same build again later may work (raised as `UnavailableError`, with `code` set) |
@@ -5195,18 +5253,20 @@ instead of behind another request. See [Files](#files).
 
 `APIError.retry_after` carries a valid `Retry-After` header in seconds, including
 on `RateLimitError` and template preparation refusals. It is `None` when that
-metadata is absent or malformed; a delay alone does not make an operation safe
-to retry. A `RateLimitError` the platform's edge answered before the request
-reached the API (too many requests or connections from one address or, from
-inside a computer, from all the computers on its host together) has no
-`Retry-After`, no `RateLimit-*` headers, no JSON body and no request id, so
-`retry_after` is `None`: nothing was done, and the remedy is to back off
-yourself, doubling the wait between retries. Every route on this surface is metered, including ones that go on to
-answer 404 — the meter runs before the routing does — so a burst of anything
-counts against the same budget.
-That budget is generous, in the low thousands of requests a minute even at the
-bottom of the range, so hitting it usually means a poll loop with no sleep in it
-rather than real load.
+metadata is absent or malformed; a delay alone does not make an operation safe to
+retry. A `RateLimitError` the platform's edge answered before the request reached
+the API (too many requests or connections from one address or, from inside a
+computer, from all the computers on its host together) has no `Retry-After`, no
+`RateLimit-*` headers, no JSON body and no request id, so `retry_after` is
+`None`: nothing was done, and the remedy is to back off yourself, doubling the
+wait between retries. Every route on this surface is metered, including ones that
+go on to answer 404 — the meter runs before the routing does — so a burst of
+anything counts against the same budget. The budget is counted in cost units, not
+requests: a plain read costs 1, a listing or a call into a computer (`exec()`,
+`screenshot()`, input) 5, a power change or file transfer 10, `usage.read()` or
+`credits.read()` 25, a snapshot 50, and a create, clone, restore, move, template
+build or agent start 100. One API key gets half of the account's budget, and
+`limit` and `remaining` are in these units.
 
 `UnavailableError` is not only about listings. Every route on this surface ends
 at a hypervisor, so any call naming a computer on a host that cannot be reached
@@ -5219,22 +5279,27 @@ again (see `is_transient` below). `allow_partial=True` applies only to the
 fan-out listings, which are the one case where a partial answer exists (see
 [Partial listings](#partial-listings)).
 
-These four are the edge failing rather than the platform refusing, and they are
-four classes rather than one because a caller asking *did my work happen* needs
-four different answers.
+These four are the edge failing rather than the platform refusing (except a 504
+the platform sends itself, described next), and they are four classes rather than
+one because a caller asking *did my work happen* needs four different answers.
 
-`GatewayTimeoutError` is a hop that stopped waiting. Usually the platform has
-the request and is still working on it — that is what a 524 is — so retrying the
-same call unchanged can end the same way, and after one on an `exec()` the next
-call may report the guest agent busy. A strong default rather than a guarantee,
-though: a 504 can come from a hop that never reached the platform, and a 524 can
-end an upload whose body had not finished arriving. One route is the exception
-outright: `agent_once()` cut off by a proxy does not carry on, because the
-dropped connection stops the run, and its usage and steps are lost (see
-[Letting the platform drive](#letting-the-platform-drive)). `str(e)` carries the
-platform's own message where it sent one, and the SDK's explanation otherwise.
-See [Long-running commands](#long-running-commands) for `start_exec()`, which
-holds no request open for the length of the work.
+`GatewayTimeoutError` has two sources. A 504 whose body carries the platform's
+error is the platform's own deadline: a window action the computer accepted but
+did not report on, or an artifact read, capture or delete, or a result capture,
+that ran past its time limit. It may already have happened, so check the current
+state before sending it again. A 524, or a 504 with no such body, is a proxy that
+gave up before the platform answered. Then, usually, the platform has the request
+and is still working on it — that is what a 524 is — so retrying the same call
+unchanged can end the same way, and after one on an `exec()` the next call may
+report the guest agent busy. A strong default rather than a guarantee, though: a
+504 can come from a hop that never reached the platform, and a 524 can end an
+upload whose body had not finished arriving. One route is the exception outright:
+`agent_once()` cut off by a proxy does not carry on, because the dropped
+connection stops the run, and its usage and steps are lost (see [Letting the
+platform drive](#letting-the-platform-drive)). `str(e)` carries the platform's
+own message where it sent one, and the SDK's explanation otherwise. See
+[Long-running commands](#long-running-commands) for `start_exec()`, which holds
+no request open for the length of the work.
 
 `OriginUnreachableError` is its near-opposite: 521-523, a proxy that could not
 reach the platform at all. Almost always the request was never sent, so nothing
@@ -5477,12 +5542,16 @@ the saved workspace default. It cannot be combined with `--ram-mb`, `--cpu`,
 options are refused before any request. `move --ram-mb` retains its host relocation
 and wait behavior, and `moves list` lists host moves.
 
-`terminal` opens the platform's terminal websocket: a PTY the platform keeps alive
-server-side, running as the desktop user. Disconnecting *detaches* rather than
-ends it — the shell and whatever it was running keep going, and running the
-same command reattaches with recent output replayed. `--session <name>` keeps
-several; the shell's exit code becomes the command's own. Inside, plain
-`nano`/`vim`/`echo` work as they would over real ssh.
+`terminal` opens the platform's terminal websocket: a PTY the platform keeps
+alive server-side, running as the desktop user. Disconnecting *detaches* rather
+than ends it — the shell and whatever it was running keep going, and running the
+same command reattaches with the last 128 KiB of its output replayed. A terminal
+that stops reading its output (a paused pipe, a stopped job) is disconnected once
+it is about 4 MiB behind or has not taken any for 15 seconds, and the command
+exits 255. The shell keeps running, but older output is lost, so write output you
+must keep to a file. `--session <name>` keeps several; the shell's exit code
+becomes the command's own. Inside, plain `nano`/`vim`/`echo` work as they would
+over real ssh.
 
 Where the shell's status cannot be had — the link dropped before the exit frame
 arrived, or the frame carried no readable code — `terminal` exits **255** and says
@@ -5920,6 +5989,21 @@ for them. Besides expiring, and being revoked when the setting is turned off, a
 token ends early when an API key or connected app that could reach the computer
 is revoked or the key expires, and no new one is issued there for ten minutes
 after.
+
+A computer may hold at most 32 connections open to the API and open 10 new ones a
+second (bursts of up to 50), and connections to public URLs count toward both. One
+past either limit is dropped, so it fails as a connect timeout rather than a
+`RateLimitError`. `httpx` allows 100 by default, so a program making many calls at
+once there should cap its pool. Set the timeout too, because a client of your own
+brings its own:
+
+```python
+import httpx
+from mandala_computer import AsyncClient
+
+limits = httpx.Limits(max_connections=32)
+client = AsyncClient(http_client=httpx.AsyncClient(timeout=60, limits=limits))
+```
 
 ## Relationship to the other clients
 

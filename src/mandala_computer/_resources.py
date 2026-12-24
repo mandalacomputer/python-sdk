@@ -325,20 +325,22 @@ class Computers:
         :attr:`~mandala_computer.MandalaError.idempotency_key`. After a dropped
         connection or a timeout, calling ``create`` again with the same
         arguments and that key answers the first call's result instead of
-        building a second computer, or a :class:`~mandala_computer.ConflictError`
-        with :attr:`~mandala_computer.APIError.code` ``idempotency_in_progress``
+        building a second computer, or a
+        :class:`~mandala_computer.ConflictError` with
+        :attr:`~mandala_computer.APIError.code` ``idempotency_in_progress``
         while it is still running (send it again later). After a ``5xx`` that
-        names an :attr:`~mandala_computer.APIError.operation_id`, the key is
-        spent and never answers the result: every resend raises a
-        ``ConflictError`` with code ``idempotency_outcome_unknown``, and so does
-        one sent after an ``idempotency_in_progress`` the platform gave up on.
-        Then read the computer, or that operation (:attr:`Client.operations`),
-        rather than sending the create again under a new key, which may build a
-        second computer. A ``5xx`` that names no operation may have been refused
-        before the call was sent anywhere, which releases the key, and a resend
-        under it is carried out. Resending under the same key is safe after any
-        ``5xx``; a new key is what is not. Keys last 24 hours, and a key sent
-        with different arguments raises an ``APIError`` (422).
+        names an :attr:`~mandala_computer.APIError.operation_id`, a resend under
+        the key builds nothing: it raises a ``ConflictError``
+        (``idempotency_in_progress`` or ``idempotency_outcome_unknown``) until
+        the platform learns which computer the first call made, and then returns
+        that computer. If that operation (:attr:`Client.operations`) ends
+        ``failed`` with code ``lost``, no computer has been found for it. Read
+        the operation rather than sending the create again under a new key,
+        which may build a second computer. A ``5xx`` that names no operation may
+        have been refused before the call was sent anywhere, which releases the
+        key, and a resend under it is carried out. Resending under the same key
+        is safe after any ``5xx``; a new key is what is not. Keys last 24 hours,
+        and a key sent with different arguments raises an ``APIError`` (422).
 
         Anything omitted falls back to the template's defaults. Sizing is capped
         by the account's plan; exceeding a cap raises
@@ -2424,16 +2426,20 @@ class Usage:
         """Running hours weighted by cores and memory, the storage held, and
         the per-computer breakdown behind the totals.
 
-        Use this to monitor resource use. These measurements do not add a usage
-        charge to the monthly subscription; AI-credit usage is separate.
+        Use this to monitor resource use. On a subscription these measurements
+        add no usage charge; AI-credit usage is separate. On pay as you go they
+        are what compute and disk are priced from, and ``credits.read()`` is the
+        record of what was charged.
 
-        With no arguments the window is the account's current billing period.
-        Name ``since``/``until`` for a window that has closed.
-        Both take an aware ``datetime`` or an RFC 3339 string with
-        a zone; a naive datetime is refused rather than guessed at, because the
-        zone that would have to be assumed is not necessarily yours. They are
-        sent as ``from``/``to``, which ``from`` being a keyword is the whole
-        reason for the other spelling.
+        With no arguments the window is the account's current billing period so
+        far, capped at its most recent 62 days; ``period`` still describes the
+        whole period, so compare ``from_`` with ``period.start``. Name
+        ``since``/``until`` for a window that has closed. Both take an aware
+        ``datetime`` or an RFC 3339 string with a zone; a naive datetime is
+        refused rather than guessed at, because the zone that would have to be
+        assumed is not necessarily yours. They are sent as ``from``/``to``,
+        which ``from`` being a keyword is the whole reason for the other
+        spelling.
 
         ``from_`` and ``to`` are the same two bounds under the names the wire
         and the other clients use: ``from_=`` is ``since=`` and ``to=`` is
@@ -2445,6 +2451,11 @@ class Usage:
         figure is a sum across the fleet, so a hypervisor that did not answer
         leaves a total that is quietly short rather than an obviously missing
         row, and those two flags are the only thing that says so.
+
+        macOS computers are not in these figures: their hours, disk and snapshots
+        are left out of every total and of ``usage.computers``, and neither flag
+        is set for it. Where a Mac is charged for on pay as you go, it is by the
+        UTC day, as a ``compute`` entry in ``client.credits.read()``.
         """
         since, until = _usage_window(since, until, from_, to)
         data = self._t.json_object("GET", _api.USAGE, params=_api.usage_params(since, until))
@@ -2502,6 +2513,15 @@ class Webhooks:
         Omit either, or pass ``[]``, for everything. Both take a LIST: a bare
         string is refused rather than read as its letters. ``enabled=False``
         creates it switched off, to enable later.
+
+        macOS computers send no webhook events at all: a subscription that names
+        one is accepted and receives nothing for it, so poll the computer
+        instead. Windows computers never send ``window.*``,
+        ``clipboard.changed``, ``computer.ready`` or ``process.exited``; they do
+        send the other ``computer.*`` types. Events reported from inside the
+        computer (``source`` ``"guest"``) reach webhooks at a limited rate per
+        computer, and one whose ``data`` is over 16 KiB is not sent; both still
+        reach the stream.
 
         The endpoint is checked upstream at create — ``https://``, no
         credentials in it, a public address behind the name — and a 400 names
@@ -2621,23 +2641,23 @@ class Webhooks:
 
         Finished deliveries are kept until seven days after they were queued,
         and at most the newest 200 in each finished state (``delivered``,
-        ``exhausted``, ``dropped``), so on a busy subscription one can go
-        within minutes; pending ones are kept until they finish. Events dropped
-        while the queue is full are one ``dropped`` delivery per stretch, for
-        the first of them, whose ``last_error`` counts them (``queue full: N
-        events dropped``). This is where an ``exhausted`` delivery
-        shows up — nothing is dropped silently while the account is active. A
-        delivery exhausts about fourteen hours after it was queued, so on a busy
-        subscription it is far from the newest: pass ``state="exhausted"`` (or
-        ``"pending"``, ``"in_flight"``, ``"delivered"``, ``"dropped"``), or page
-        back with ``before``, the :attr:`~mandala_computer.WebhookDelivery.id`
-        of the last delivery of the previous page. A page shorter than
-        ``limit`` is the last one. A ``before`` that is not a delivery to this
-        subscription, or one pruned since (under either limit), is an
+        ``exhausted``, ``dropped``), so on a busy subscription one can go within
+        minutes; pending ones are kept until they finish. Events dropped while
+        the queue is full are one ``dropped`` delivery per stretch, for the
+        first of them, whose ``last_error`` counts them (``queue full: N events
+        dropped``). This is where an ``exhausted`` delivery shows up — nothing
+        is dropped silently while the account is active, except the events from
+        inside a computer that :meth:`create` describes. A delivery exhausts
+        about fourteen hours after it was queued, so on a busy subscription it
+        is far from the newest: pass ``state="exhausted"`` (or ``"pending"``,
+        ``"in_flight"``, ``"delivered"``, ``"dropped"``), or page back with
+        ``before``, the :attr:`~mandala_computer.WebhookDelivery.id` of the last
+        delivery of the previous page. A page shorter than ``limit`` is the last
+        one. A ``before`` that is not a delivery to this subscription, or one
+        pruned since (under either limit), is an
         :class:`~mandala_computer.APIError` (400): start again from the newest
-        page. A ``limit`` outside 1 to 100,
-        or a ``state`` not among those five, is a ``ValueError`` before
-        anything is sent.
+        page. A ``limit`` outside 1 to 100, or a ``state`` not among those five,
+        is a ``ValueError`` before anything is sent.
         """
         data = self._t.json_array(
             "GET",
@@ -2970,12 +2990,16 @@ class Secrets:
         ``revision_id`` is the one a read answered: if it has moved since, this
         raises :class:`~mandala_computer.ConflictError` and nothing changed.
 
-        A computer bound to it as a FILE is sent the new value while it runs; one
-        bound as an environment variable gets it at its next start or restart,
-        and — on an image that supports it — in new shells and ``exec(...,
-        desktop=True)`` commands at once. Both are sent asynchronously and
-        best-effort; :attr:`~mandala_computer.Computer.secrets_pending` says
-        whether one landed. A start or restart always delivers the latest.
+        A Linux computer bound to it as a FILE is sent the new value while it
+        runs; one bound as an environment variable gets it at its next start
+        from stopped or restart, and — on an image that supports it — in new
+        shells and in every ``exec``, plain or ``desktop=True``, at once. Both
+        are sent asynchronously and best-effort;
+        :attr:`~mandala_computer.Computer.secrets_pending` says whether one
+        landed. A start from stopped, or a restart on Linux, always delivers the
+        latest; starting a suspended computer resumes it with the values it
+        already held. A running macOS computer is sent nothing: stop it and start
+        it to deliver the latest.
         """
         body = _api.secret_replace_body(value, revision_id, workspace_id)
         path = _api.secret(secret_id)
@@ -2989,10 +3013,20 @@ class Secrets:
         Deleting does not recall a value already delivered, and is not refused
         while computers are bound to it. But nothing more is delivered after it,
         so a computer still bound cannot be given its secrets again: its next
-        start is refused, a restart or a reboot inside it stops it, and a
-        suspended one cannot resume its session. Unbind it with
-        :meth:`~mandala_computer.Computer.set_secrets` first — or on the stopped
-        computer afterwards — to start it again.
+        start is refused, and a restart or a reboot inside it stops it. Unbind it
+        with :meth:`~mandala_computer.Computer.set_secrets` first — or on the
+        stopped computer afterwards — to start it again.
+
+        Unbinding first does not save memory: a suspended session or memory
+        snapshot saved while the secret was bound can never be resumed or
+        restored after the delete. So before the delete, resume a suspended
+        computer and save the open work, then bind the new secret and restart it
+        (on macOS, stop it and start it). The restart ends the programs that were
+        running: resuming only gives you the chance to save. Nothing does the
+        same for a memory snapshot: keep the secret for as long as you may want
+        to restore it. A computer whose egress proxy signs in with it has every
+        new connection refused until its proxy is saved naming a secret that
+        exists.
         """
         self._t.request(
             "DELETE",
@@ -3174,6 +3208,10 @@ class ApiKeys:
         this key's reach is a :class:`~mandala_computer.NotFoundError`, the same
         as one that does not exist. An API key itself (``com_...``) is refused
         with a ``ValueError`` before any request, so it never reaches a URL.
+
+        The SSH keys added through this key are removed with it, so new SSH
+        connections with them are refused; add them again with another key, or
+        from the dashboard, if you still need them.
 
         Revoking a key does NOT revoke the keys it minted: they keep working.
         Each carries the minter's id in

@@ -294,20 +294,22 @@ class AsyncComputers:
         :attr:`~mandala_computer.MandalaError.idempotency_key`. After a dropped
         connection or a timeout, calling ``create`` again with the same
         arguments and that key answers the first call's result instead of
-        building a second computer, or a :class:`~mandala_computer.ConflictError`
-        with :attr:`~mandala_computer.APIError.code` ``idempotency_in_progress``
+        building a second computer, or a
+        :class:`~mandala_computer.ConflictError` with
+        :attr:`~mandala_computer.APIError.code` ``idempotency_in_progress``
         while it is still running (send it again later). After a ``5xx`` that
-        names an :attr:`~mandala_computer.APIError.operation_id`, the key is
-        spent and never answers the result: every resend raises a
-        ``ConflictError`` with code ``idempotency_outcome_unknown``, and so does
-        one sent after an ``idempotency_in_progress`` the platform gave up on.
-        Then read the computer, or that operation (:attr:`Client.operations`),
-        rather than sending the create again under a new key, which may build a
-        second computer. A ``5xx`` that names no operation may have been refused
-        before the call was sent anywhere, which releases the key, and a resend
-        under it is carried out. Resending under the same key is safe after any
-        ``5xx``; a new key is what is not. Keys last 24 hours, and a key sent
-        with different arguments raises an ``APIError`` (422).
+        names an :attr:`~mandala_computer.APIError.operation_id`, a resend under
+        the key builds nothing: it raises a ``ConflictError``
+        (``idempotency_in_progress`` or ``idempotency_outcome_unknown``) until
+        the platform learns which computer the first call made, and then returns
+        that computer. If that operation (:attr:`Client.operations`) ends
+        ``failed`` with code ``lost``, no computer has been found for it. Read
+        the operation rather than sending the create again under a new key,
+        which may build a second computer. A ``5xx`` that names no operation may
+        have been refused before the call was sent anywhere, which releases the
+        key, and a resend under it is carried out. Resending under the same key
+        is safe after any ``5xx``; a new key is what is not. Keys last 24 hours,
+        and a key sent with different arguments raises an ``APIError`` (422).
 
         Anything omitted falls back to the template's defaults. Sizing is capped
         by the account's plan; exceeding a cap raises
@@ -1504,16 +1506,20 @@ class AsyncUsage:
         """Running hours weighted by cores and memory, the storage held, and
         the per-computer breakdown behind the totals.
 
-        Use this to monitor resource use. These measurements do not add a usage
-        charge to the monthly subscription; AI-credit usage is separate.
+        Use this to monitor resource use. On a subscription these measurements
+        add no usage charge; AI-credit usage is separate. On pay as you go they
+        are what compute and disk are priced from, and ``credits.read()`` is the
+        record of what was charged.
 
-        With no arguments the window is the account's current billing period.
-        Name ``since``/``until`` for a window that has closed.
-        Both take an aware ``datetime`` or an RFC 3339 string with
-        a zone; a naive datetime is refused rather than guessed at, because the
-        zone that would have to be assumed is not necessarily yours. They are
-        sent as ``from``/``to``, which ``from`` being a keyword is the whole
-        reason for the other spelling.
+        With no arguments the window is the account's current billing period so
+        far, capped at its most recent 62 days; ``period`` still describes the
+        whole period, so compare ``from_`` with ``period.start``. Name
+        ``since``/``until`` for a window that has closed. Both take an aware
+        ``datetime`` or an RFC 3339 string with a zone; a naive datetime is
+        refused rather than guessed at, because the zone that would have to be
+        assumed is not necessarily yours. They are sent as ``from``/``to``,
+        which ``from`` being a keyword is the whole reason for the other
+        spelling.
 
         ``from_`` and ``to`` are the same two bounds under the names the wire
         and the other clients use: ``from_=`` is ``since=`` and ``to=`` is
@@ -1525,6 +1531,11 @@ class AsyncUsage:
         figure is a sum across the fleet, so a hypervisor that did not answer
         leaves a total that is quietly short rather than an obviously missing
         row, and those two flags are the only thing that says so.
+
+        macOS computers are not in these figures: their hours, disk and snapshots
+        are left out of every total and of ``usage.computers``, and neither flag
+        is set for it. Where a Mac is charged for on pay as you go, it is by the
+        UTC day, as a ``compute`` entry in ``client.credits.read()``.
         """
         since, until = _usage_window(since, until, from_, to)
         data = await self._t.json_object("GET", _api.USAGE, params=_api.usage_params(since, until))
