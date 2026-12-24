@@ -101,8 +101,9 @@ class AgentSchedule:
     max_cost_usd: float
     paused: bool
     #: Why it is paused: ``paused``, ``credential``, ``authority``,
-    #: ``thread_deleted``, ``failing`` or ``never_fires``; a value this
-    #: client does not know is kept as sent.
+    #: ``thread_deleted``, ``failing`` (five fires in a row could not start a
+    #: run) or ``never_fires``; a value this client does not know is kept as
+    #: sent.
     paused_reason: str | None
     #: When it next fires; ``None`` while paused.
     next_fire_at: str | None
