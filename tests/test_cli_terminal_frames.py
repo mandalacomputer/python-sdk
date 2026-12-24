@@ -149,6 +149,25 @@ def test_each_query_is_removed_however_it_is_split(query: bytes) -> None:
 
 
 @pytest.mark.parametrize(
+    ("output", "shown"),
+    [
+        (b"\x1b[\x1b[6n6n", b"6n"),
+        (b"\x1b[\x1b[\x1b[6n6n", b"6n"),
+        (b"\x1b[\x1b[6n\x1b[5n6n", b"6n"),
+        (b"\x1b\x1b[6n[6n", b"[6n"),
+        (b"\x1b]11;\x1b[6n?\x07", b"?\x07"),
+        (b"\x1b]11;?\x1b\x1b[6n\\", b"\\"),
+        (b"\x1bP+q54\x1b[6n4e\x1b\\", b"4e\x1b\\"),
+        (b"\x1b[31m\x1b[6n6n", b"\x1b[31m6n"),  # finished: it stays
+    ],
+)
+def test_removing_a_query_does_not_make_another(output: bytes, shown: bytes) -> None:
+    for cut in range(len(output) + 1):
+        f = _cli._ReplayFilter()
+        assert f.feed(output[:cut]) + f.feed(output[cut:]) + f.finish() == shown, cut
+
+
+@pytest.mark.parametrize(
     "output",
     [
         b"\x1b[31mred\x1b[0m",

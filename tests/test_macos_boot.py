@@ -104,3 +104,60 @@ def test_a_suspend_refused_for_disk_space_on_macos_carries_no_outcome() -> None:
     assert caught.value.status == 507
     assert caught.value.code == "insufficient_storage"
     assert mc.suspend_not_started(caught.value) is False
+
+
+class Resent(Platform):
+    """A create resent under its key: answered with the first call's computer,
+    or, with ``operation``, the operation that made it. A start brings it up."""
+
+    def __init__(self, *statuses: str, operation: bool = False) -> None:
+        super().__init__(*statuses)
+        self.operation = operation
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix("/api/v1/computers")
+        if path == "/vm-1/start":
+            self.calls.append("POST /vm-1/start")
+            self.statuses = ["running"]
+            return httpx.Response(200, json={"ok": True})
+        if path == "/vm-1/exec" and self.statuses == ["running"]:
+            guest = {"exit_code": 0, "stdout": "", "stderr": "", "timed_out": False}
+            return httpx.Response(200, json=guest)
+        if request.method == "POST" and path == "":
+            record: dict[str, Any] = {"id": "vm-1", "name": "mac", "status": "building"}
+            body = {**record, "os": "macos"}
+            if self.operation:
+                body = {"operation_id": "op-1", "operation": {"id": "op-1", "computer_id": "vm-1"}}
+            return httpx.Response(200, json=body, headers={"Idempotent-Replayed": "true"})
+        return super().handle(request)
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+@pytest.mark.parametrize("operation", [False, True])
+@pytest.mark.parametrize("now", ["stopped", "suspended"])
+def test_a_resent_launch_starts_a_macos_computer_that_is_down(
+    kind: str, operation: bool, now: str
+) -> None:
+    platform = Resent(now, operation=operation)
+    run(kind, platform, "launch", timeout=5, idempotency_key="k")
+    assert platform.calls.count("POST /vm-1/start") == 1
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+@pytest.mark.parametrize("operation", [False, True])
+def test_a_resent_launch_does_not_start_again_a_boot_it_saw_fail(
+    kind: str, operation: bool
+) -> None:
+    platform = Resent("building", "stopped", operation=operation)
+    with pytest.raises(mc.MandalaError, match="its macOS boot failed") as caught:
+        run(kind, platform, "launch", timeout=5, idempotency_key="k")
+    assert not isinstance(caught.value, mc.TimeoutError)
+    assert "POST /vm-1/start" not in platform.calls
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+def test_a_resent_launch_starts_one_created_with_start_false(kind: str) -> None:
+    """There ``building`` can be the disk still being copied, not a boot."""
+    platform = Resent("building", "stopped")
+    run(kind, platform, "launch", timeout=5, start=False, idempotency_key="k")
+    assert platform.calls.count("POST /vm-1/start") == 1

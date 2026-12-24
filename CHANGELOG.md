@@ -15,6 +15,9 @@ This is the summary you read to decide whether to upgrade.
   raise at once when a macOS computer that was booting reads `stopped` or
   `suspended`: its boot failed, or it was stopped. They used to poll for the
   whole timeout and report it as still stopped.
+- `launch()` (sync and async) resent under its key starts a macOS computer that
+  has since been stopped or suspended, but not one whose boot it saw fail. It used
+  to wait out the timeout without starting it.
 - The message of a `GatewayTimeoutError`, the docstrings and the README no longer
   say that the hosted API ends a silent request after about two minutes. It waits
   for `exec()` up to its `timeout` and for `agent_once()` until the run ends; only
@@ -49,9 +52,10 @@ This is the summary you read to decide whether to upgrade.
   replaced variable reaches every `exec`, not only `desktop=True`. Starting a
   suspended computer delivers nothing: it resumes with the values it already held.
   The restart that delivers a new value ends the running programs, so save the open
-  work first. `secrets.delete()` makes suspended sessions and memory snapshots saved with the
-  secret unusable even if it was unbound first, and cuts off a computer whose
-  egress proxy signs in with it. `mandala-py secrets rm --help` says so too.
+  work first. `secrets.delete()` makes suspended sessions and memory snapshots
+  saved with the secret unusable even if it was unbound first, and cuts off a
+  computer whose egress proxy signs in with it. `mandala-py secrets rm --help`
+  says so too.
 - Documentation for `usage.read()`: a `degraded` window that includes written-off
   history stays degraded, so do not poll until it is `False`; macOS computers are
   in no total, and neither flag is set for it; the default window is at most the
@@ -90,7 +94,8 @@ This is the summary you read to decide whether to upgrade.
   as it does wherever the windows cannot be read.
 - `mandala-py terminal` no longer types the local terminal's answers to old
   queries into the shell when it reattaches: cursor position, device, colour and
-  similar queries in the replayed output are not passed on to the terminal.
+  similar queries in the replayed output are not passed on to the terminal, and
+  removing one never joins the output around it into another.
 - `mandala-py terminal` now says why a session ended: the platform's message
   when it refuses or closes one (for rejected input, with a warning that input
   already accepted may still run), the reason when another connection takes the
@@ -115,7 +120,8 @@ This is the summary you read to decide whether to upgrade.
 - `is_transient()` answers `False` for any failure that ends an agent run after
   it has taken a step, whatever its status or `reason`. A 409 with `reason`
   `contention` or `starting` from `agent_once()` answered `True`, and running
-  the prompt again repeated the steps.
+  the prompt again repeated the steps. A 429 from `agent_once()` whose body was
+  cut short answers `False` too, because it may have listed steps.
 
 ## [0.36.2] - 2026-12-20
 

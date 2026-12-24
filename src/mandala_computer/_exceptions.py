@@ -261,7 +261,8 @@ class APIError(MandalaError):
     """The API returned an unsuccessful response."""
 
     #: Set only by ``_agent_route_error`` in ``_computer``, on any failure that
-    #: ended an agent run after that run had already taken a step on the desktop.
+    #: ended an agent run after that run had already taken a step on the desktop,
+    #: or whose body, which would have said so, was cut short.
     #: :func:`is_transient` reads it and answers ``False``: sending the prompt
     #: again would repeat those steps. Private, and a mark rather than
     #: a second copy of the rule, so the route that knows the run and the
@@ -1377,9 +1378,9 @@ class TimeoutError(MandalaError, builtins.TimeoutError):
 
     Either way nothing has been cancelled — a command goes on running in the
     guest after the request carrying it is abandoned. What was lost is this
-    call's view of the outcome, which is why a command slower than its request
-    wants :meth:`~mandala_computer.Computer.start_exec` rather than a longer
-    deadline.
+    call's view of the outcome, which is why, on a Linux computer, a command
+    slower than its request wants :meth:`~mandala_computer.Computer.start_exec`
+    rather than a longer deadline.
     """
 
 

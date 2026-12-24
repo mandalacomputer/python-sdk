@@ -3565,11 +3565,11 @@ memory snapshot saved while the secret was bound can never be resumed or restore
 after the delete. So before you delete the old secret of a suspended computer,
 resume it and save the open work, then bind the new secret and restart it (on
 macOS, `stop()` and `start()`). The restart ends the programs that were running:
-resuming only gives you the chance to save. Nothing does the same for a memory snapshot: it
-needs the old secret however the computer is rebound, so keep that secret for as
-long as you may want to restore the snapshot. A computer whose egress proxy signs
-in with the secret has every new connection refused until its proxy is saved
-naming a secret that exists.
+resuming only gives you the chance to save. Nothing does the same for a memory
+snapshot: it needs the old secret however the computer is rebound, so keep that
+secret for as long as you may want to restore the snapshot. A computer whose
+egress proxy signs in with the secret has every new connection refused until its
+proxy is saved naming a secret that exists.
 
 `mandala-py secrets list | set NAME | rm NAME` does the same from a shell; see
 [the CLI](#the-mandala-py-cli).
@@ -3626,10 +3626,11 @@ early, or a truncated history that reads as whole.
   a stopped computer nobody is starting, is reported immediately. A suspended
   computer is different: the probe is an `exec()`, so it resumes the session as
   use normally does.
-- `wait_for_secrets()` — the secrets bound to it have reached its desktop. A
-  computer runs, and its guest answers, a few seconds before they do. Returns at
-  once when nothing is bound; a delivery that failed, or a stopped computer
-  nobody is starting, is reported immediately.
+- `wait_for_secrets()` — the secrets bound to it have reached its desktop, though
+  after a `restart()` it can return before they do. A computer runs, and its guest
+  answers, a few seconds before they do. Returns at once when nothing is bound; a
+  delivery that failed, or a stopped or suspended computer nobody is starting, is
+  reported immediately.
 - `wait_for_browser_proxy()` — its browsers have its
   [browser proxy](#a-proxy-for-the-browsers). Returns at once for a computer
   with none; a stopped computer nobody is starting is reported immediately.
@@ -4610,7 +4611,8 @@ Two more fields worth knowing:
   metered per **account**, so `usage.computers` would name computers
   outside such a key's scope and the platform withholds it; the account-wide
   totals still arrive. The tuple is empty either way, and this flag is what tells
-  "no computers ran" from "this key may not see which did".
+  "no metered computers ran" (macOS computers are never listed) from "this key may
+  not see which did".
 
 The async client reads it the same way:
 

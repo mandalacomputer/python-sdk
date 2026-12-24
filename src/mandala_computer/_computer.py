@@ -379,7 +379,12 @@ def _offers_top_up(exc: APIError) -> bool:
 
 
 def _agent_route_error(
-    exc: APIError, *, steps_seen: int = 0, funded: bool = False, base_url: str | None = None
+    exc: APIError,
+    *,
+    steps_seen: int = 0,
+    once: bool = False,
+    funded: bool = False,
+    base_url: str | None = None,
 ) -> APIError:
     """The class an agent route's status deserves, where it is not the table's.
 
@@ -434,7 +439,9 @@ def _agent_route_error(
     marked so that :func:`~mandala_computer.is_transient` answers ``False``,
     whatever its status or ``reason``. The steps are on the desktop, and sending
     the same prompt again would repeat them. The same failure before any step is
-    not marked: nothing ran. This is the one place the mark is set, and
+    not marked: nothing ran. ``once`` says the call answers only when its run
+    ends, so a body cut short may have listed steps, and that is marked too.
+    This is the one place the mark is set, and
     :func:`~mandala_computer.is_transient` the one place it is read (OPL-5446).
 
     A 504 is the other status that needs a second look. The platform relays the
@@ -449,7 +456,7 @@ def _agent_route_error(
     """
     if isinstance(exc, (ModelProviderError, InsufficientCreditsError)):
         return exc
-    after_steps = steps_seen > 0 or _reports_steps(exc.body)
+    after_steps = steps_seen > 0 or _reports_steps(exc.body) or (once and exc._body_lost)
     if exc.status == 402 and _offers_top_up(exc):
         cls: type[APIError] = InsufficientCreditsError
     elif funded and (
@@ -1849,10 +1856,11 @@ class ComputerFields:
         """The secrets bound to this computer, as carried on the computer itself.
 
         The same rows :meth:`Computer.secrets` reads, without its ``version``:
-        which secret, which revision was last delivered, and the variable or
-        file each lands under. Never a value. Empty on a computer that holds
-        none. Raises :class:`~mandala_computer.MandalaError` for a row it
-        cannot read rather than hand back a list that looks complete.
+        which secret, which revision was last delivered (until one is, the one
+        recorded when it was bound), and the variable or file each lands under.
+        Never a value. Empty on a computer that holds none. Raises
+        :class:`~mandala_computer.MandalaError` for a row it cannot read rather
+        than hand back a list that looks complete.
         """
         rows = self._data.get("secrets")
         if rows is None:
@@ -4359,7 +4367,7 @@ class Computer(ComputerFields):
     def wait_for_secrets(
         self, timeout: float = 180.0, poll: float = 2.0, *, expect_secrets: bool = False
     ) -> Computer:
-        """Block until the secrets bound to this computer have reached its desktop.
+        """Block until no bound secret is on its way to this computer's desktop.
 
         A computer comes back ``running``, and its guest answers, a few seconds
         before its secrets land; a command run in between sees them unset. This
@@ -6957,7 +6965,9 @@ class Computer(ComputerFields):
             # is the model provider's too (see :func:`_agent_route_error`). A
             # refusal that arrived mid-run carries what the run had already
             # done; see :func:`_attach_agent_partial`.
-            error = _agent_route_error(exc, funded=model_key is None, base_url=self._t.base_url)
+            error = _agent_route_error(
+                exc, once=True, funded=model_key is None, base_url=self._t.base_url
+            )
             _attach_agent_partial(error, base_url=self._t.base_url)
             if error is exc:
                 raise
