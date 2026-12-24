@@ -3549,8 +3549,9 @@ c.secrets_delivering  # True while values are on their way in; wait_for_secrets(
 never folded into `False`. A start from stopped, or a restart on Linux, always
 delivers the latest values. Starting a suspended computer delivers nothing: it
 resumes with the values it already held. `stop()` then `start()` delivers the
-latest but discards the suspended session. To save its work first, resume it,
-then `restart()` it (on macOS, `stop()` and `start()`): that ends the session too.
+latest but discards the suspended session. To keep its open work, resume it, save
+the work to disk, and only then `restart()` it (on macOS, `stop()` and `start()`):
+that ends the running programs.
 
 A running macOS computer is never sent a new or replaced value, and `restart()`
 on one raises `ConflictError` (`reason == "unsupported"`) while any secret is

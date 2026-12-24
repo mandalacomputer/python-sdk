@@ -4367,9 +4367,9 @@ class Computer(ComputerFields):
         (:attr:`secrets_delivering`), and returns at once for a computer with no
         secrets bound. :meth:`Computers.launch` calls it for you.
 
-        Always reads the computer again before answering, so it is safe straight
-        after :meth:`start` or :meth:`restart`. On a platform that predates
-        ``secrets_delivering`` it waits for the receipt (:attr:`secrets_applied`)
+        Always reads the computer again before answering, so :meth:`start` or
+        :meth:`restart` needs no :meth:`refresh` in between. On a platform that
+        predates ``secrets_delivering`` it waits for the receipt (:attr:`secrets_applied`)
         to name the latest delivering start instead.
 
         Raises :class:`~mandala_computer.MandalaError` rather than waiting out
@@ -4382,8 +4382,11 @@ class Computer(ComputerFields):
 
         :meth:`start` delivers the secrets of a stopped computer, but only
         resumes a suspended one with the values it already held. Returning means
-        no delivery is in progress, not that the latest values arrived:
-        :attr:`secrets_pending` says that.
+        the platform reports no delivery in progress, not that the latest values
+        arrived. :attr:`secrets_pending` says whether a change is still waiting
+        for a restart (on macOS, a stop and a start). After a restart this can
+        return before the values land (see :meth:`restart`), so a command that
+        must not run without its secrets checks for them itself.
 
         ``expect_secrets`` is for a caller that knows secrets are bound, such as
         one that just created the computer with them. A read that leaves the

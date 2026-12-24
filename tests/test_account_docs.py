@@ -82,6 +82,18 @@ def test_both_clients_state_the_rule(sync: Any, twin: Any, says: str) -> None:
     assert says in _doc(twin)
 
 
+def test_a_suspended_computers_work_is_saved_before_the_restart() -> None:
+    # Resuming and restarting saves nothing by itself: the restart is a reset.
+    says = "resume it, save the work to disk, and only then restart it"
+    assert says in _doc(mc.SecretBindingArgs)
+
+
+def test_wait_for_secrets_does_not_promise_the_values_after_a_restart() -> None:
+    printed = _doc(mc.Computer.wait_for_secrets)
+    assert "After a restart this can return before the values land" in printed
+    assert "a command that must not run without its secrets checks for them itself" in printed
+
+
 def _help(argv: list[str], capsys: pytest.CaptureFixture[str]) -> str:
     with pytest.raises(SystemExit) as stop:
         _cli._parser().parse_args([*argv, "--help"])
