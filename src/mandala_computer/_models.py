@@ -2698,8 +2698,8 @@ class InputContext:
     included), and whenever the page could not be read.
 
     ``windows`` is ``None``, never ``[]``, when the platform could not read them
-    — a Windows guest, no desktop session, a guest agent slow to answer — and
-    ``error`` then says why. ``error`` can also sit beside ``windows``, saying
+    — a Windows guest, a macOS computer, no desktop session, a guest agent slow
+    to answer — and ``error`` then says why. ``error`` can also sit beside ``windows``, saying
     why ``dom`` is ``None``: no window has focus, the focused window is not
     Chromium, Chromium is not listening, or the page was not read in time. The
     action itself still happened either way: do not send it again.
@@ -4053,7 +4053,8 @@ class SshAccess:
     #: that is missing or unreadable reads as off.
     enabled: bool
     #: Whether the computer can run SSH at all. ``False`` for one made from a
-    #: template image that predates SSH: create a new computer to use it.
+    #: template image that predates SSH (create a new computer to use it), and
+    #: for a macOS computer, which does not support SSH (:attr:`error` says so).
     #: ``None`` when the computer has not been asked yet; it is asked when it
     #: next starts.
     available: bool | None
@@ -4068,7 +4069,8 @@ class SshAccess:
     #: How many of those the computer is given. Fewer than :attr:`key_count`
     #: only when the account holds more keys than one computer accepts.
     keys_pushed: int
-    #: Set when the computer's host refused the current setting. ``None`` otherwise.
+    #: Set when the computer's host refused the current setting, and always for a
+    #: macOS computer, which does not support SSH. ``None`` otherwise.
     error: str | None
     raw: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)
 

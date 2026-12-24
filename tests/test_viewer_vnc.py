@@ -13,6 +13,7 @@ import pytest
 import respx
 
 import mandala_computer as mc
+from mandala_computer import _cli
 
 BASE = "https://api.test/api/v1"
 VIEWER = {
@@ -71,3 +72,22 @@ def test_a_viewer_events_wait_ends_without_opening_a_socket(
         c = client.computers.get("vm-1")
         with pytest.raises(mc.MandalaError, match="watch-only"):
             list(c.events(backoff=0.001, max_retries=1))
+
+
+@pytest.mark.parametrize("os_name", ["linux", "macos"])
+@respx.mock
+def test_terminal_tells_a_viewer_it_is_the_role(
+    monkeypatch: pytest.MonkeyPatch, os_name: str
+) -> None:
+    monkeypatch.setenv("MANDALA_API_KEY", "com_test")
+    monkeypatch.setenv("MANDALA_BASE_URL", BASE)
+    monkeypatch.setattr(_cli, "_interact", lambda *a: pytest.fail("must not open a terminal"))
+    row = {**COMPUTER, "id": "vm-9", "os": os_name}
+    respx.get(f"{BASE}/computers").mock(return_value=httpx.Response(200, json=[row]))
+    respx.get(f"{BASE}/computers/vm-9").mock(return_value=httpx.Response(200, json=row))
+    with pytest.raises(SystemExit) as caught:
+        _cli.main(["terminal", "dev"])
+    assert str(caught.value.code) == (
+        "mandala-py: this credential is a viewer's, which can only watch dev; "
+        "a terminal needs a member's or owner's key"
+    )

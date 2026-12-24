@@ -1076,7 +1076,7 @@ typed.mechanism, typed.context.windows
 
 The windows are read once, straight after the action, with no settle wait, so a
 window still opening may not be listed yet. When they cannot be read — a Windows
-guest, no desktop session — `windows` is `None` and `error` says why; the action
+guest, a macOS computer, no desktop session — `windows` is `None` and `error` says why; the action
 itself still happened, so do not send it again.
 
 When the focused window is Chromium, the context also carries the page on
@@ -1907,11 +1907,13 @@ this SDK was written. The others the platform documents:
 The model can give a stop reason of its own too, such as `max_tokens`, which is
 why `stop` is a string and not an enum. What *does* raise is a failure the platform reports
 mid-run, as whatever class its status deserves: a bad model key comes back as an
-`AuthenticationError`, not as something your handler cannot classify. A 402 on
-these routes is never your Mandala plan and never raises `PlanLimitError`: one
+`AuthenticationError`, not as something your handler cannot classify. A 402
 carrying `top_up_url` is a funded run your AI credits could not start
-(`InsufficientCreditsError`), and one without is the model API's `billing_error`
-for the account behind `model_key` (`ModelProviderError`).
+(`InsufficientCreditsError`). One whose message starts with `model API: ` is the
+model provider's billing refusal for the account behind `model_key`
+(`ModelProviderError`). One with neither, on an OpenAI run, is your Mandala plan
+or pay-as-you-go balance refusing to resume a computer that was suspended during
+the run (`PlanLimitError`), and its message names the limit.
 
 That raise carries the run with it. `e.agent` holds what the loop had already
 spent on your model key and the steps it had already taken, so a failure at step
@@ -1924,16 +1926,19 @@ platform rechecks the credential, the role and the account's standing before
 each further model call and before each tool, so a key revoked, a role dropped
 or an account suspended mid-run ends that one request with a 401 or a 403 with
 reason `revoked` rather than with a body — after steps that already ran on the
-desktop and already cost model tokens. The Mandala plan is not rechecked. The
-model API can end the run too, and its status is relayed as it came, about the
-account behind `model_key`: 402 `billing_error` (`ModelProviderError`; a 402
-carrying `top_up_url` is your AI credits instead, `InsufficientCreditsError`), 504
+desktop and already cost model tokens. The model API can end the run too, and
+its status is relayed as it came, about the
+account behind `model_key`: 402 `billing_error` (`ModelProviderError`; the other
+402s are as above), 504
 `timeout_error` (a plain `APIError`, not `GatewayTimeoutError`: the platform
 answered, with the run's usage and steps), 529 `overloaded_error`; a 403 without reason `revoked` may be
 its `permission_error`. Where the refusal says how far the run got, `e.agent`
 carries it there too. A `revoked` refusal or a 402 is not a reason to send the
-request again: the credential, the role, the credits or the model account's
-billing has to change first, and `is_transient()` answers `False` for them.
+request again: the credential, the role, the plan, the credits or the model
+account's billing has to change first, and `is_transient()` answers `False` for
+them. It answers `False` too, whatever the status or `reason`, for any failure
+that ends a run after it has taken a step: sending the prompt again would repeat
+the steps already on the desktop.
 
 On the hosted API, `agent_once()` cannot outlive about two minutes: the edge
 cuts a request that is not streaming at about 120 seconds with a body-less 524
@@ -3711,8 +3716,12 @@ computer still reads `starting` and the boot can still fail, so poll it while
 it is `starting` (allow about five minutes, for example
 `client.computers.get(id).wait_until_running(timeout=300)`); `stopped`,
 `suspended` or `error` means the boot failed, and since a failed boot can also
-stay `running`, confirm with a short `exec`. `wait=False` returns the answer at once, with
-`ack.accepted` saying whether the restore was still running. A `202` with no
+stay `running`, confirm with a short `exec`. `wait=False` returns the answer as soon as it lands, with
+`ack.accepted` saying whether the restore was still running. The restore of a
+disk snapshot onto a Linux computer that holds secrets is answered only once it
+has finished: with `wait=False` that can outlast the client's own timeout and
+raise `RequestTimeoutError` while the restore carries on, so retry only with
+`idempotency_key=err.idempotency_key`. A `202` with no
 `operation_id` cannot be waited on: `wait=True` raises `OutcomeUnknownError`,
 since the restore may still be running; read the computer. An error raised
 while waiting carries the restore's `err.idempotency_key`; retry with
@@ -4914,7 +4923,7 @@ this SDK refuses before it sends anything does not — see [below](#refused-befo
 | `AuthenticationError` | 401 — a credential was refused |
 | `PlanLimitError` | 402 — plan caps: count, size, RAM/disk pools, OS; no plan, or a trial's limits (see `code`, below) |
 | `InsufficientBalanceError` | 402 `INSUFFICIENT_BALANCE`, a `PlanLimitError` — on pay as you go, the credit balance is too low to start this; `projected_micros` and `required_micros` say what counted and what it needed |
-| `ModelProviderError` | 402 on the agent routes — the model API's `billing_error` for the account behind `model_key`, not the plan |
+| `ModelProviderError` | 402, 404 or 413 on the agent routes whose message starts with `model API: ` — the model provider refused the call; a 402 is about the account behind `model_key`, not the plan |
 | `InsufficientCreditsError` | 402 on the agent routes carrying `top_up_url` — a funded run (no `model_key`) your Mandala AI credits could not start |
 | `PermissionDeniedError` | 403 — the credential is valid but lacks the role, membership or permission (such as a key's permission to manage keys), or the account or person is suspended |
 | `NotFoundError` | 404 — no such computer, snapshot, guest file, or route |
@@ -5240,7 +5249,8 @@ Read `APIError.reason`, one word the platform puts beside the sentence:
 window, two minutes after a start, a restart or a reboot inside the guest)
 make `is_transient()` answer `True`, and so does `draining` on a 503 (a call
 that starts an agent run, refused during a platform update before anything
-started, as above); `unavailable` (the computer is not
+started, as above), except on an agent run that had already taken a step;
+`unavailable` (the computer is not
 running — start it), `running` (the computer IS running and the request needs
 it stopped, such as a resize — stop it; waiting never helps), `unsupported`,
 `exists`, `revoked`, `name_taken` (a secret name the account already uses —
@@ -5420,7 +5430,10 @@ platform keeps alive, so it never sees the EOF that ends `ssh host < script`
 against a real host, and without it the shell returns to its prompt and sends
 no exit frame at all. A detach is one of those cases: the
 session survives and reattaching still works, but the command's fate is
-unknown until you do.
+unknown until you do. When another connection takes the session, or the platform
+refuses or closes it, the line on stderr says so. If it says input was rejected,
+input accepted before that may still run: reattach and check the shell before
+sending anything again.
 
 The interactive `terminal` command currently requires a Unix-like local terminal.
 `scp` remains available on Windows, including with drive-letter paths.
@@ -5655,8 +5668,8 @@ computer's id, so renaming the computer does not look like a new machine.
 
 `mandala-py ssh` never falls back to `mandala-py terminal`. If SSH is off for the
 computer, you have no key registered, the computer was made from a template
-that predates SSH (create a new computer), or there is no `ssh` on your PATH
-(exit 127), it exits non-zero with one line saying what to do.
+that predates SSH (create a new computer) or runs macOS, which does not support
+SSH, or there is no `ssh` on your PATH (exit 127), it exits non-zero with one line saying what to do.
 
 The pieces, one at a time:
 

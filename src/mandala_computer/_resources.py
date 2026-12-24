@@ -930,19 +930,19 @@ def _keyed(err: MandalaError, key: str) -> None:
         err.idempotency_key = key
 
 
-def _mark_interrupted(err: BaseException, ack: LifecycleAck, key: str) -> None:
-    """Note a restore's key, answer and operation on an interruption of its
-    wait (``KeyboardInterrupt``, or a cancelled task), which is then re-raised
-    as it is. The restore goes on running; these say how to find it again.
+def _mark_interrupted(err: BaseException, ack: LifecycleAck | None, key: str) -> None:
+    """Note a restore's key, answer and operation on an interruption of it
+    (``KeyboardInterrupt``, or a cancelled task), which is then re-raised as it
+    is. The restore goes on running; these say how to find it again. ``ack`` is
+    ``None`` when no answer had come, and then only the key is noted.
 
     Attributes are only added, never overwritten, and an exception that
     refuses them is left alone: the interruption matters more than the note.
     """
-    for name, value in (
-        ("idempotency_key", key),
-        ("operation_id", ack.operation_id),
-        ("ack", ack),
-    ):
+    notes: dict[str, object] = {"idempotency_key": key}
+    if ack is not None:
+        notes |= {"operation_id": ack.operation_id, "ack": ack}
+    for name, value in notes.items():
         if getattr(err, name, None) is None:
             try:
                 setattr(err, name, value)
@@ -1021,7 +1021,14 @@ class Snapshots:
 
         A platform that cannot answer early, or that predates the early answer,
         answers ``200`` with the restore already finished (on Linux and
-        Windows); this returns at once, polling nothing, exactly as before.
+        Windows); this returns at once, polling nothing, exactly as before. So
+        does the restore of a DISK snapshot onto a Linux computer that holds
+        secrets: the request is held open until the restore has finished. With
+        ``wait=True`` the request is given ``timeout`` seconds too. With
+        ``wait=False`` it can outlast the client's own timeout and raise
+        :class:`~mandala_computer.RequestTimeoutError` while the restore
+        carries on. After that error, retry only with
+        ``idempotency_key=err.idempotency_key``.
 
         On a macOS computer the platform answers ``200`` once the restored disk
         is in place and its boot has been started, not finished. The computer
@@ -1066,8 +1073,12 @@ class Snapshots:
         during the wait (or, on the async client, the task being cancelled) is
         re-raised as it is, after this notes on it ``idempotency_key``,
         ``operation_id`` and ``ack`` (the platform's answer), so whoever
-        catches it can find the restore again. An ``operation_id`` the
-        platform answered that cannot name an operation counts as none.
+        catches it can find the restore again. One that comes before the
+        platform has answered, whatever ``wait`` is, carries only
+        ``idempotency_key``: look for the restore with
+        ``client.operations.list(idempotency_key=err.idempotency_key)``. An
+        ``operation_id`` the platform answered that cannot name an operation
+        counts as none.
 
         Every refusal is raised from the request itself, as before. A second
         restore of the same computer while one is running is a
@@ -1078,9 +1089,18 @@ class Snapshots:
         check_wait_args(timeout, poll)
         sent = _api.restore_headers(idempotency_key)
         key = sent[_api.IDEMPOTENCY_KEY_HEADER]
-        ack = LifecycleAck.from_response(
-            self._t.request("POST", _api.snapshot_action(snapshot_id, "restore"), headers=sent)
-        )
+        try:
+            answer = self._t.request(
+                "POST",
+                _api.snapshot_action(snapshot_id, "restore"),
+                headers=sent,
+                # Some restores are answered only once they have finished.
+                timeout=timeout if wait else None,
+            )
+        except KeyboardInterrupt as err:
+            _mark_interrupted(err, None, key)
+            raise
+        ack = LifecycleAck.from_response(answer)
         if not (wait and ack.accepted):
             return ack
         op_id = _restore_operation_to_wait_on(ack, snapshot_id, key)

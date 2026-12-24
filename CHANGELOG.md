@@ -9,6 +9,41 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+### Fixed
+
+- `context=True` on a click, a keystroke, `type()` or `input_batch()` on a macOS
+  computer (sync and async) no longer raises `MandalaError` after the action was
+  carried out. It returns an `InputContext` with `windows=None` and an `error`,
+  as it does wherever the windows cannot be read.
+- `mandala-py terminal` no longer types the local terminal's answers to old
+  queries into the shell when it reattaches: cursor position, device, colour and
+  similar queries in the replayed output are not passed on to the terminal.
+- `mandala-py terminal` now says why a session ended: the platform's message
+  when it refuses or closes one (for rejected input, with a warning that input
+  already accepted may still run), the reason when another connection takes the
+  session, and a line when the shell ended before some input reached it. The
+  first two used to print only `detached`. The exit status is unchanged.
+- `mandala-py terminal` with a viewer's credential says that a terminal needs a
+  member's or owner's key, instead of suggesting that the server is too old.
+- `snapshots.restore()` (sync and async) gives the request itself the call's
+  `timeout`, 45 minutes by default. Restoring a disk snapshot onto a Linux
+  computer that holds secrets is answered only once the restore has finished,
+  so one longer than the client's 60 seconds raised `RequestTimeoutError` while
+  it carried on. With `wait=False` the client's own timeout still applies. A
+  `KeyboardInterrupt` or task cancellation before the platform has answered now
+  carries the restore's `idempotency_key`, so a retry can use it instead of
+  starting a second restore.
+- `mandala-py ssh`, `ssh --setup` and `ssh-access` on a macOS computer say that
+  macOS does not support SSH, instead of advising to create a new computer.
+- A 402 that ends an OpenAI agent run because your Mandala plan or pay-as-you-go
+  balance does not allow a computer suspended during the run to resume is now
+  `PlanLimitError`, not `ModelProviderError`. `ModelProviderError` is a 402
+  whose message starts with `model API: `.
+- `is_transient()` answers `False` for any failure that ends an agent run after
+  it has taken a step, whatever its status or `reason`. A 409 with `reason`
+  `contention` or `starting` from `agent_once()` answered `True`, and running
+  the prompt again repeated the steps.
+
 ## [0.36.2] - 2026-12-20
 
 ### Fixed

@@ -582,9 +582,8 @@ BILLING_402 = {
 
 @respx.mock
 def test_a_402_from_the_run_is_the_model_provider_not_the_plan(computer: mc.Computer) -> None:
-    """Nothing inside a run consults the plan: the only 402 there is the model
-    API's own billing_error, relayed. A PlanLimitError would tell the caller to
-    change a plan that is not the problem."""
+    """The model API's own billing_error, relayed. A PlanLimitError would tell
+    the caller to change a plan that is not the problem."""
     respx.post(AGENT).mock(httpx.Response(402, json=BILLING_402))
     with pytest.raises(mc.ModelProviderError, match="billing_error") as error:
         computer.agent_once("do the thing", model_key=KEY)

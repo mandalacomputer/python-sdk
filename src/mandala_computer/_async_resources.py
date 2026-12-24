@@ -782,8 +782,11 @@ class AsyncSnapshots:
         status while ``starting``, about five minutes; an
         accepted ``202`` is waited on with :meth:`AsyncOperations.wait`,
         raising :class:`~mandala_computer.OperationFailedError` if the restore
-        failed), and a ``200`` returned at once. ``wait=False`` returns the
-        answer as soon as it lands; its
+        failed), and a ``200`` returned at once. A DISK snapshot restored onto
+        a Linux computer that holds secrets is answered only once the restore
+        has finished, which with ``wait=False`` can raise
+        :class:`~mandala_computer.RequestTimeoutError` while the restore
+        carries on. ``wait=False`` returns the answer as soon as it lands; its
         :attr:`~mandala_computer.LifecycleAck.accepted` says whether the
         restore was still running then, for
         ``await client.operations.wait(ack.operation_id)``. A ``202`` with no
@@ -794,16 +797,26 @@ class AsyncSnapshots:
         new one. A cancellation of the wait (``asyncio.CancelledError``) or a
         ``KeyboardInterrupt`` is re-raised unchanged, with
         ``idempotency_key``, ``operation_id`` and ``ack`` noted on it: the
-        restore itself goes on running.
+        restore itself goes on running. Before the platform has answered,
+        whatever ``wait`` is, only ``idempotency_key`` is noted: look for the
+        restore with
+        ``await client.operations.list(idempotency_key=err.idempotency_key)``.
         """
         check_wait_args(timeout, poll)
         sent = _api.restore_headers(idempotency_key)
         key = sent[_api.IDEMPOTENCY_KEY_HEADER]
-        ack = LifecycleAck.from_response(
-            await self._t.request(
-                "POST", _api.snapshot_action(snapshot_id, "restore"), headers=sent
+        try:
+            answer = await self._t.request(
+                "POST",
+                _api.snapshot_action(snapshot_id, "restore"),
+                headers=sent,
+                # Some restores are answered only once they have finished.
+                timeout=timeout if wait else None,
             )
-        )
+        except (asyncio.CancelledError, KeyboardInterrupt) as err:
+            _mark_interrupted(err, None, key)
+            raise
+        ack = LifecycleAck.from_response(answer)
         if not (wait and ack.accepted):
             return ack
         op_id = _restore_operation_to_wait_on(ack, snapshot_id, key)

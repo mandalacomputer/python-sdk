@@ -1191,6 +1191,14 @@ def _cmd_terminal(args: argparse.Namespace) -> int:
             _die(lambda s: f"{s(c.name)} is a Windows computer; terminals are Linux-only for now")
         if c.status not in ("running", "suspended"):
             _die(lambda s: f"{s(c.name)} is {s(c.status or 'not running')} — start it, then retry")
+        if vnc is not None and vnc.view_url and not vnc.token:
+            _die(
+                lambda s: (
+                    f"this credential is a viewer's, which can only watch {s(c.name)}; "
+                    "a terminal needs a member's or owner's key"
+                ),
+                "permission_denied",
+            )
         _die(lambda s: f"{s(c.name)} has no terminal endpoint (server too old?)")
     if c.status == "suspended":
         # Unlike the rest of the API, the terminal route does not resume a
@@ -1368,12 +1376,80 @@ def _unknown_status(why: str, report: Callable[[str], None] | None) -> int:
     return EXIT_STATUS_UNKNOWN
 
 
+def _control(message: str) -> dict[str, Any]:
+    """A text frame as an object, or an empty one if it is anything else."""
+    try:
+        control = json.loads(message)
+    except ValueError:
+        return {}
+    return control if isinstance(control, dict) else {}
+
+
+#: The queries a terminal answers by typing: cursor position and status
+#: reports, device attributes, mode, setting and capability requests, the
+#: terminal's version and keyboard mode, window reports, colours and the
+#: clipboard. Written as xterm documents them; a sequence that SETS any of
+#: these is not here.
+_TERMINAL_QUERY = re.compile(
+    rb"\x1b(?:"
+    rb"Z"
+    rb"|\[(?:"
+    rb"\??[0-9;]*n"
+    rb"|[>=]?[0-9;]*c"
+    rb"|\??[0-9;]*\$p"
+    rb"|>[0-9;]*q"
+    rb"|\?u"
+    rb"|(?:1[1345689]|2[01])(?:;[0-9;]*)?t"
+    rb")"
+    rb"|P[$+]q[^\x1b]*\x1b\\"
+    rb"|\](?:4|5|1[0-9]|52);[^?\x07\x1b]*\?[^\x07\x1b]*(?:\x07|\x1b\\)"
+    rb")"
+)
+
+#: The end of a chunk that may be the start of one of those, the rest of it
+#: still to come.
+_TERMINAL_QUERY_START = re.compile(
+    rb"\x1b(?:"
+    rb"\[[?>=]?[0-9;]*\$?"
+    rb"|P(?:[$+](?:q[^\x1b]*\x1b?)?)?"
+    rb"|\](?:[0-9]{0,2}|(?:4|5|1[0-9]|52);[^\x07\x1b]*\x1b?)"
+    rb")?\Z"
+)
+
+
+class _ReplayFilter:
+    """Takes the terminal queries out of a session's replayed output.
+
+    They were asked of an earlier display, so nothing is waiting for an answer
+    now: the local terminal would answer them all the same, and the shell would
+    read the answers as typed input. A sequence split across two frames is held
+    until its end arrives; the rest of the output passes as it came.
+    """
+
+    def __init__(self) -> None:
+        self._held = b""
+
+    def feed(self, data: bytes) -> bytes:
+        shown = _TERMINAL_QUERY.sub(b"", self._held + data)
+        start = _TERMINAL_QUERY_START.search(shown)
+        end = len(shown) if start is None else start.start()
+        self._held = shown[end:]
+        return shown[:end]
+
+    def finish(self) -> bytes:
+        """What is still held when the replay ends: the start of a sequence
+        that the live output goes on to complete."""
+        held, self._held = self._held, b""
+        return held
+
+
 def _exit_code(message: str, report: Callable[[str], None] | None = None) -> int | None:
     """The status carried by a text frame, or ``None`` if it carries none.
 
-    Text frames are control, and the only one that ends a session is
-    ``{"type": "exit", "code": N}``. Everything else — a resize echo, an error
-    notice, a frame from a peer that is not the daemon — is not news here.
+    Text frames are control, and the only one that carries a status is
+    ``{"type": "exit", "code": N}``. The others that matter — an ``error``, a
+    ``detached``, the marks around a replay — are read by :func:`_interact`; a
+    frame of a type nobody here knows is ignored.
 
     Everything that is not that shape is junk, *including* valid JSON that is
     not an object: ``null``, a number and a list all parse cleanly and then
@@ -1398,11 +1474,8 @@ def _exit_code(message: str, report: Callable[[str], None] | None = None) -> int
     way ``guest_pid``'s does, and refusing it would be a tightening rather than
     a correction.
     """
-    try:
-        control = json.loads(message)
-    except ValueError:
-        return None
-    if not isinstance(control, dict) or control.get("type") != "exit":
+    control = _control(message)
+    if control.get("type") != "exit":
         return None
     code = control.get("code")
     if code is None:
@@ -1596,6 +1669,10 @@ def _interact(url: str, protocols: list[str] | None = None) -> int:
     stdin_thread: threading.Thread | None = None
     exit_code: int | None = None
     unknown_reason: list[str] = []
+    refused: dict[str, Any] | None = None
+    detached_reason = ""
+    input_lost = False
+    replay: _ReplayFilter | None = None
     tty_raw = False
 
     def restore_tty() -> None:
@@ -1696,15 +1773,33 @@ def _interact(url: str, protocols: list[str] | None = None) -> int:
         while True:
             message = ws.recv()
             if isinstance(message, bytes):
+                if replay is not None:
+                    message = replay.feed(message)
                 # Guard the write only when a stall would cost the terminal:
                 # raw mode on, and a stdout that can stop being read. A tty
                 # stdout only blocks under flow control the user asked for.
                 guarded = tty_raw and not stdout_is_tty
                 _write_all(stdout, message, stdout_stalled if guarded else None)
                 continue
-            code = _exit_code(message, unknown_reason.append)
-            if code is not None:
-                exit_code = code
+            control = _control(message)
+            kind = control.get("type")
+            if kind == "replaying":
+                # Only a terminal on both ends can answer a query and have the
+                # answer read as typing; a pipe gets the output untouched.
+                if saved_tty is not None and stdout_is_tty:
+                    replay = _ReplayFilter()
+            elif kind == "replayed":
+                if replay is not None:
+                    _write_all(stdout, replay.finish())
+                    replay = None
+            elif kind == "error":
+                refused = control
+            elif kind == "detached":
+                if isinstance(control.get("reason"), str):
+                    detached_reason = control["reason"]
+            elif kind == "exit":
+                input_lost = control.get("input_lost") is True
+                exit_code = _exit_code(message, unknown_reason.append)
                 break
     except ConnectionClosed:
         pass
@@ -1759,8 +1854,26 @@ def _interact(url: str, protocols: list[str] | None = None) -> int:
             signal.signal(signum, previous)
         with suppress(ConnectionClosed, OSError, WebSocketException):
             ws.close()
+    # Printed only now that the terminal is its own again, and every word the
+    # far end chose is escaped.
     for line in unknown_reason:
         print(line, file=sys.stderr)
+    if input_lost:
+        print(f"{PROG}: some pending input was not delivered to the shell", file=sys.stderr)
+    if refused is not None:
+        # The session was refused or closed, not dropped: "reattach" would send
+        # somebody whose paste was cut short to paste it all again.
+        said = refused.get("message")
+        line = _shown(said) if isinstance(said, str) and said else "the terminal was refused"
+        if refused.get("reason") == "input_overflow":
+            line += (
+                "; input already accepted may still run: check the shell before sending "
+                "anything again"
+            )
+        if exit_code is None:
+            exit_code = EXIT_STATUS_UNKNOWN
+            line += f"; reporting {EXIT_STATUS_UNKNOWN}"
+        print(f"{PROG}: {line}", file=sys.stderr)
     if exit_code is None:
         # The link dropped without the shell ending. The session IS still alive
         # server-side and saying so is what makes that a feature — but the
@@ -1770,8 +1883,10 @@ def _interact(url: str, protocols: list[str] | None = None) -> int:
         # away the distinction it went out of its way to draw. A script cannot reattach, and
         # a wrapper gating on this status must not ship on a build whose end
         # nobody saw (OPL-4479).
+        why = f" ({_shown(detached_reason)})" if detached_reason else ""
         print(
-            f"{PROG}: detached — run the same command to reattach; reporting {EXIT_STATUS_UNKNOWN}",
+            f"{PROG}: detached{why} — run the same command to reattach; "
+            f"reporting {EXIT_STATUS_UNKNOWN}",
             file=sys.stderr,
         )
         return EXIT_STATUS_UNKNOWN
@@ -4603,6 +4718,14 @@ def _ssh_id(c: Computer) -> str:
     return c.id
 
 
+def _no_ssh(label: str, os_name: str) -> str:
+    """Why a computer whose SSH is not available cannot run it. ``label`` is
+    already spelled for where it goes."""
+    if os_name == "macos":
+        return f"{label} runs macOS, which does not support SSH"
+    return f"{label} was made from a template that predates SSH; create a new computer to use SSH"
+
+
 def _ssh_connect(target: str, extra: list[str]) -> int:
     ssh = _ssh_binary()
     gw = _openssh.gateway()
@@ -4614,12 +4737,7 @@ def _ssh_connect(target: str, extra: list[str]) -> int:
         label = c.name or c.id
         access = c.ssh_access()
         if access.available is False:
-            _die(
-                lambda s: (
-                    f"{s(label)} was made from a template that predates SSH; create a new "
-                    f"computer to use SSH, {_terminal_hint(target)}"
-                )
-            )
+            _die(lambda s: f"{_no_ssh(s(label), c.os)}, {_terminal_hint(target)}")
         if not access.enabled:
             _die(
                 lambda s: (
@@ -4807,12 +4925,7 @@ def _ssh_setup(target: str, key: str | None, *, as_json: bool, no_proof: bool = 
         # nothing but this read.
         _ssh_id(c)
         if c.ssh_access().available is False:
-            _die(
-                lambda s: (
-                    f"{s(c.name or c.id)} was made from a template that predates SSH; "
-                    "create a new computer to use SSH"
-                )
-            )
+            _die(lambda s: _no_ssh(s(c.name or c.id), c.os))
         existing = _own_key(client, fingerprint)
         unproven_why = "--no-proof" if no_proof else ""
         if existing is None:
@@ -4858,12 +4971,7 @@ def _ssh_setup(target: str, key: str | None, *, as_json: bool, no_proof: bool = 
     # Checked before anything is printed: a setup that cannot work must not
     # say "SSH is on" or hand a script a success object first.
     if access.available is False:
-        _die(
-            lambda s: (
-                f"{s(label)} was made from a template that predates SSH; create a new computer "
-                "to use SSH"
-            )
-        )
+        _die(lambda s: _no_ssh(s(label), c.os))
     if access.error:
         _die(
             lambda s: f"the computer's host refused the SSH setting: {s(access.error)}",
@@ -5092,15 +5200,12 @@ def _cmd_ssh_key_rm(args: argparse.Namespace) -> int:
     return 0
 
 
-def _access_lines(label: str, access: SshAccess) -> list[str]:
+def _access_lines(label: str, os_name: str, access: SshAccess) -> list[str]:
     """The lines of ``ssh-access``; ``label`` and the host's error are escaped."""
     label = _shown(label)
     lines = [f"SSH is {'on' if access.enabled else 'off'} for {label}"]
     if access.available is False:
-        lines.append(
-            f"  {label} was made from a template that predates SSH; "
-            "create a new computer to use SSH"
-        )
+        lines.append(f"  {_no_ssh(label, os_name)}")
     elif access.available is None:
         lines.append(
             f"  whether {label} can run SSH is not known yet; it is checked at its next start"
@@ -5109,7 +5214,8 @@ def _access_lines(label: str, access: SshAccess) -> list[str]:
         lines.append(f"  keys: {access.keys_pushed} of {access.key_count} delivered")
     if access.pending:
         lines.append("  pending: the computer's host has not received the current setting yet")
-    if access.error:
+    # On macOS the error only repeats that SSH is not supported there.
+    if access.error and not (access.available is False and os_name == "macos"):
         lines.append(f"  error: {_shown(access.error)}")
     return lines
 
@@ -5129,7 +5235,7 @@ def _cmd_ssh_access(args: argparse.Namespace) -> int:
     if args.json:
         _json(access.raw)
     else:
-        print("\n".join(_access_lines(c.name or c.id, access)))
+        print("\n".join(_access_lines(c.name or c.id, c.os, access)))
     return 0
 
 

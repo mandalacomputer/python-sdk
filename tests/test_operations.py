@@ -541,6 +541,30 @@ def test_restore_accepted_with_no_operation_without_waiting_returns_the_ack() ->
 
 
 @respx.mock
+async def test_restore_gives_its_own_timeout_to_the_request_it_waits_on() -> None:
+    """A disk snapshot restored onto a Linux computer that holds secrets is
+    answered only once it has finished, past the client's 60 seconds."""
+    route = respx.post(RESTORE_URL).mock(return_value=httpx.Response(200, json=COMPUTER))
+
+    def read() -> float:
+        return route.calls.last.request.extensions["timeout"]["read"]
+
+    client().snapshots.restore("snap-1")
+    assert read() == 2700
+    client().snapshots.restore("snap-1", timeout=90)
+    assert read() == 90
+    # Only ever widened, and not at all for a caller who does not wait.
+    client().snapshots.restore("snap-1", timeout=1)
+    assert read() == 60
+    client().snapshots.restore("snap-1", wait=False)
+    assert read() == 60
+    await aclient().snapshots.restore("snap-1")
+    assert read() == 2700
+    await aclient().snapshots.restore("snap-1", wait=False)
+    assert read() == 60
+
+
+@respx.mock
 def test_restore_wait_timeout_carries_the_key_and_a_retry_resends_it() -> None:
     route = respx.post(RESTORE_URL).mock(return_value=accepted())
     respx.get(f"{BASE}/operations/{OP_ID}").mock(
@@ -638,6 +662,22 @@ def test_restore_interrupted_between_polls_is_reraised_with_the_key(
     err: Any = caught.value
     assert ops.call_count == 1
     assert (err.idempotency_key, err.operation_id) == ("k-int", OP_ID)
+
+
+@pytest.mark.parametrize("wait", [True, False])
+@respx.mock
+def test_restore_interrupted_before_any_answer_is_reraised_with_only_the_key(wait: bool) -> None:
+    sent: list[str] = []
+
+    def interrupted(request: httpx.Request) -> httpx.Response:
+        sent.append(request.headers["Idempotency-Key"])
+        raise KeyboardInterrupt
+
+    respx.post(RESTORE_URL).mock(side_effect=interrupted)
+    with pytest.raises(KeyboardInterrupt) as caught:
+        client().snapshots.restore("snap-1", wait=wait)
+    assert type(caught.value) is KeyboardInterrupt
+    assert vars(caught.value) == {"idempotency_key": sent[0]}
 
 
 @respx.mock
@@ -788,6 +828,37 @@ async def test_async_restore_cancelled_between_polls_is_reraised_with_the_key() 
     err: Any = caught[0]
     assert (err.idempotency_key, err.operation_id) == ("k-cancel", OP_ID)
     assert err.ack.operation_id == OP_ID
+
+
+@pytest.mark.parametrize("wait", [True, False])
+async def test_async_restore_cancelled_before_any_answer_is_reraised_with_only_the_key(
+    wait: bool,
+) -> None:
+    caught: list[BaseException] = []
+    sent: list[str] = []
+
+    async def held(request: httpx.Request) -> httpx.Response:
+        sent.append(request.headers["Idempotency-Key"])
+        await asyncio.sleep(30)
+        return finished()
+
+    async def restoring() -> None:
+        try:
+            await aclient().snapshots.restore("snap-1", wait=wait)
+        except asyncio.CancelledError as err:
+            caught.append(err)
+            raise
+
+    with respx.mock:
+        respx.post(RESTORE_URL).mock(side_effect=held)
+        task = asyncio.create_task(restoring())
+        while not sent:
+            await asyncio.sleep(0.001)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert type(caught[0]) is asyncio.CancelledError
+    assert vars(caught[0]) == {"idempotency_key": sent[0]}
 
 
 async def test_async_restore_without_waiting_reports_it_accepted() -> None:

@@ -121,10 +121,12 @@ def test_an_unread_context_says_why_and_the_click_still_happened() -> None:
 
 
 @respx.mock
-def test_an_answer_with_neither_is_refused_rather_than_read_as_an_empty_desktop() -> None:
+def test_an_answer_with_neither_is_not_read_as_an_empty_desktop() -> None:
     route = respx.post(INPUT).mock(return_value=httpx.Response(200, json={"ok": True}))
-    with pytest.raises(mc.MandalaError, match="neither context nor context_error"):
-        _computer().click(1, 2, context=True)
+    context = _computer().click(1, 2, context=True)
+    assert context is not None
+    assert (context.windows, context.focused) == (None, None)
+    assert context.error
     route.mock(
         return_value=httpx.Response(
             200, json={"ok": True, "context": {"windows": {}, "focused": None}}

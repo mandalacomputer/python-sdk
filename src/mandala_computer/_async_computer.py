@@ -865,9 +865,12 @@ class AsyncComputer(ComputerFields):
 
         ``enabled`` must be a real ``bool``. A computer made from a template
         image that predates SSH stores the setting and answers
-        ``available=False``: create a new computer to use SSH. A host that
-        cannot be reached answers ``pending=True``; the setting is delivered
-        when it is back.
+        ``available=False``: create a new computer to use SSH. A macOS computer
+        does not support SSH: this raises
+        :class:`~mandala_computer.ConflictError` with ``reason``
+        ``"unsupported_on_macos"``, and nothing is stored. A host that cannot be
+        reached answers ``pending=True``; the setting is delivered when it is
+        back.
         """
         body = _api.ssh_access_body(enabled)
         data = await self._t.json_object("PUT", _api.computer_ssh(self.id), json=body)
@@ -3525,12 +3528,16 @@ class AsyncComputer(ComputerFields):
         :attr:`~mandala_computer.AgentResult.finished`. What it does raise is a
         failure the platform reported mid-run, as the class that status
         deserves, and a :class:`~mandala_computer.MandalaError` for a stream
-        that ended without saying how the run came out. A 402 is never the
-        Mandala plan: with ``top_up_url`` it is a funded run the account's
-        credits could not start, raised as
-        :class:`~mandala_computer.InsufficientCreditsError`; without it, it is the
-        model API's ``billing_error`` for the account behind ``model_key``,
-        raised as :class:`~mandala_computer.ModelProviderError`. So is a 404 or
+        that ended without saying how the run came out. A 402 with
+        ``top_up_url`` is a funded run the account's credits could not start,
+        raised as :class:`~mandala_computer.InsufficientCreditsError`. One whose
+        message starts with ``model API: `` is the model provider's billing
+        refusal for the account behind ``model_key``, raised as
+        :class:`~mandala_computer.ModelProviderError`; one with neither, on an
+        OpenAI run, is your Mandala plan or pay-as-you-go balance refusing to
+        resume a computer that was suspended during the run, raised as
+        :class:`~mandala_computer.PlanLimitError`, and its message names the
+        limit. Also a :class:`~mandala_computer.ModelProviderError` is a 404 or
         a 413 the model API answered (a model it does not know, a request it
         found too large). A funded run's provider failing is a plain
         :class:`~mandala_computer.APIError` saying ``Mandala AI is
@@ -3539,10 +3546,9 @@ class AsyncComputer(ComputerFields):
         :class:`~mandala_computer.RateLimitError` whose ``limit``,
         ``remaining`` and ``reset`` are ``None``: the Mandala budget did not
         refuse it. Once the run has taken a step,
-        :func:`~mandala_computer.is_transient` answers ``False`` for any 429
-        that ends it — a funded run's provider failure included, which the
-        platform reports without the ``model API: `` prefix: running the prompt
-        again would repeat the steps already on the desktop.
+        :func:`~mandala_computer.is_transient` answers ``False`` for any failure
+        that ends it: running the prompt again would repeat the steps already on
+        the desktop.
 
         This still streams underneath, and that is deliberate: it is the same
         request either way, and the streaming one is the request a proxy between
@@ -3620,12 +3626,16 @@ class AsyncComputer(ComputerFields):
         model call and before each tool, so a key revoked, a role dropped or an
         account suspended mid-run ends the request with a 401 or a 403 carrying
         reason ``revoked``, after some steps have already run on the desktop and
-        been billed. The Mandala plan is not rechecked, and no status here is
-        about it. A funded run the account's credits cannot start is a 402
-        carrying ``top_up_url``, raised as
+        been billed. On an OpenAI run, a computer that was suspended during the
+        run and that your Mandala plan or pay-as-you-go balance does not allow to
+        resume ends it with a 402, raised as
+        :class:`~mandala_computer.PlanLimitError`, whose message names the
+        limit. A funded run the account's credits cannot start is a 402 carrying
+        ``top_up_url``, raised as
         :class:`~mandala_computer.InsufficientCreditsError`. The model API can end
         the run as well, and its own status is relayed as it came, about the
-        account behind ``model_key``: 402 ``billing_error`` (raised as
+        account behind ``model_key``, its message starting with ``model API: ``:
+        402 ``billing_error`` (raised as
         :class:`~mandala_computer.ModelProviderError`, not
         :class:`~mandala_computer.PlanLimitError`), 404 ``not_found_error``
         and 413 ``request_too_large`` (both raised as
@@ -3636,10 +3646,7 @@ class AsyncComputer(ComputerFields):
         ``rate_limit_error`` (a :class:`~mandala_computer.RateLimitError`
         whose ``retry_after`` is the model API's own wait when it named one,
         and whose ``limit``, ``remaining`` and ``reset`` are ``None``, because
-        the Mandala budget did not refuse it; :func:`~mandala_computer.is_transient`
-        answers ``False`` for it — and for any other 429 that ends a run, a
-        funded run's included — when the body lists steps already taken, since
-        running the prompt again would repeat them), 504 ``timeout_error``
+        the Mandala budget did not refuse it), 504 ``timeout_error``
         (raised as a plain :class:`~mandala_computer.APIError`, not
         :class:`~mandala_computer.GatewayTimeoutError`: the platform answered,
         with the run's usage and steps), 529 ``overloaded_error``, and a 403
@@ -3647,8 +3654,11 @@ class AsyncComputer(ComputerFields):
         account rides on the exception as
         :attr:`~mandala_computer.MandalaError.agent`, exactly as it does for
         :meth:`agent`. A ``revoked`` refusal or a 402 is not worth retrying
-        unchanged: the credential, the role, the credits, or the model
+        unchanged: the credential, the role, the plan, the credits, or the model
         account's billing is what has to change first.
+        :func:`~mandala_computer.is_transient` answers ``False`` for any failure
+        that ends the run after it has taken a step, since running the prompt
+        again would repeat the steps already on the desktop.
 
         **The hosted API cuts it off at about two minutes.** The edge in front of
         ``app.mandala.computer`` ends a request that is not streaming after
@@ -3687,9 +3697,9 @@ class AsyncComputer(ComputerFields):
                 resend_draining=True,
             )
         except APIError as exc:
-            # A 402 here is the account's AI credits or the model provider's
-            # billing refusal, never the plan's, and a relayed 404/413/429 is
-            # the model provider's too (see :func:`_agent_route_error`). A
+            # A 402 here can be the account's AI credits or the model provider's
+            # billing refusal rather than the plan's, and a relayed 404/413/429
+            # is the model provider's too (see :func:`_agent_route_error`). A
             # refusal that arrived mid-run carries what the run had already
             # done; see :func:`_attach_agent_partial`.
             error = _agent_route_error(exc, funded=model_key is None, base_url=self._t.base_url)
@@ -3781,8 +3791,8 @@ class AsyncComputer(ComputerFields):
             )
         except APIError as exc:
             # The same refusals the agent route answers before it streams, and
-            # the same reading of them: a 402 is the account's AI credits, never
-            # the plan (see :func:`_agent_route_error`).
+            # the same reading of them: a 402 with a top-up link is the account's
+            # AI credits, not the plan (see :func:`_agent_route_error`).
             error = _agent_route_error(exc, funded=model_key is None, base_url=self._t.base_url)
             if error is exc:
                 raise

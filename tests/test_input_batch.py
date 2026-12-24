@@ -161,10 +161,19 @@ def test_context_that_could_not_be_read_says_why(computer: mc.Computer) -> None:
 
 
 @respx.mock
-def test_context_asked_for_and_not_answered_is_refused(computer: mc.Computer) -> None:
+async def test_context_asked_for_and_not_answered_says_none_was_read(
+    computer: mc.Computer,
+) -> None:
+    """What a macOS computer answers. The batch ran, so it comes back as one."""
     respx.post(INPUT).mock(httpx.Response(200, json=done(1)))
-    with pytest.raises(mc.MandalaError, match="neither context nor context_error"):
-        computer.input_batch([{"type": "wait"}], context=True)
+    result = computer.input_batch([{"type": "wait"}], context=True)
+    async with mc.AsyncClient("gck_test", base_url=BASE) as client:
+        other = await mc.AsyncComputer(client._t, COMPUTER).input_batch(
+            [{"type": "wait"}], context=True
+        )
+    for r in (result, other):
+        assert r.completed == 1
+        assert r.context is not None and r.context.windows is None and r.context.error
 
 
 @respx.mock
