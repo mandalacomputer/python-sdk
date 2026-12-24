@@ -2143,11 +2143,14 @@ class UsagePeriod:
 
     start: str
     end: str
-    #: ``"subscription"`` when the boundary came from the plan's renewal date,
-    #: which is what an invoice is anchored to. ``"calendar-month"`` when there
-    #: is no live subscription to take it from, in which case the period is the
-    #: current UTC month. Worth reading before quoting a figure at anybody: the
-    #: two answer different questions about "this period".
+    #: ``"subscription"`` when the boundary came from the plan's own billing
+    #: period, which is what an invoice is anchored to.
+    #: ``"subscription-projected"`` for a short time after a renewal: ``start`` is
+    #: exact, but ``end`` is an estimate, so never quote it as a renewal date.
+    #: ``"calendar-month"`` when there is no billing period to take it from, in
+    #: which case the period is the current UTC month. That does not mean the
+    #: account has no subscription, so do not branch on it to decide whether
+    #: there is a plan. An open set: new values may be added.
     source: str
 
     @classmethod
@@ -2192,8 +2195,8 @@ class UsageTotals:
 
     The two storage figures stay separate because the remedies are: a computer's
     disk is provisioned at create and released at delete, and snapshots come and
-    go under the retention policy the account sets. One summed number would be a
-    figure nobody could act on.
+    go under the plan's retention and your own deletions. One summed number would
+    be a figure nobody could act on.
     """
 
     run_hours: float
@@ -2203,7 +2206,8 @@ class UsageTotals:
     snapshot_gb_months: float
     disk_gb_hours: float
     disk_gb_months: float
-    #: The breakdown, which is what makes a total checkable.
+    #: The breakdown, which is what makes a total checkable. macOS computers are
+    #: never listed.
     #:
     #: EMPTY on a workspace-scoped API key, and empty rather than ``None`` so
     #: that iterating it never needs a check first. Usage is metered
@@ -2243,13 +2247,14 @@ class UsageReport:
     host that did not contribute does not leave a hole anybody could notice — it
     leaves a total that is quietly too small. The platform answers 200 with these
     two flags rather than refusing, because a caveat in the same object cannot be
-    missed the way a missing row can, and because one of the two never clears by
-    retrying.
+    missed the way a missing row can, and because neither is guaranteed to clear
+    by retrying.
     """
 
     #: The period this ACCOUNT is billed on — not necessarily the window that was
     #: measured. :attr:`from_` and :attr:`to` are that, and they differ whenever
-    #: a window was named.
+    #: a window was named, and also on a billing period longer than 62 days, which
+    #: the default window measures over only its most recent 62 days.
     period: UsagePeriod
     #: The start of the measured window. ``from_`` because ``from`` is a keyword.
     from_: str
@@ -2257,8 +2262,10 @@ class UsageReport:
     #: future is answered as now, because the future holds no usage.
     to: str
     usage: UsageTotals
-    #: A hypervisor could not be reached, so every figure may be too small. This
-    #: one clears on its own — retry when the host is back.
+    #: Some usage history could not be read or was written off, so every figure may
+    #: be too small. A later read can recover from an outage, but a window that
+    #: includes written-off history stays degraded, so do not poll until this is
+    #: ``False``.
     degraded: bool
     #: The same shortfall from the other cause: a hypervisor is up and running a
     #: daemon older than the meter, so it has no hours to report. Waiting does
@@ -3643,8 +3650,9 @@ class WebhookLastError:
     #: set, as :attr:`WebhookDelivery.last_error` is: show it, do not branch on it.
     error: str
     #: The ``whd-`` id of the delivery the attempt was for. Its row is in
-    #: :meth:`~mandala_computer.Webhooks.deliveries` until it is pruned, seven
-    #: days after it was queued.
+    #: :meth:`~mandala_computer.Webhooks.deliveries` until it is pruned: seven
+    #: days after it was queued, or sooner once 200 newer deliveries in the same
+    #: state have finished.
     delivery: str
     raw: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
@@ -3685,11 +3693,14 @@ class Webhook:
     #: Free text, for your listing. Empty when you gave none.
     description: str
     #: The event types this subscription receives. EMPTY MEANS EVERY TYPE. The
-    #: vocabulary is the socket's less ``file.changed``.
+    #: vocabulary is the socket's less ``file.changed``. Windows computers never
+    #: send ``window.*``, ``clipboard.changed``, ``computer.ready`` or
+    #: ``process.exited``.
     events: builtins.list[str]
     #: The computer ids it receives events for. Empty means every computer in
     #: scope. Not checked against your computers when set — a subscription may
-    #: name a computer you are about to create.
+    #: name a computer you are about to create. A macOS computer sends no webhook
+    #: events, so naming one delivers nothing.
     computers: builtins.list[str]
     #: Whether deliveries are made. Set ``False`` by the platform when an
     #: endpoint has failed for a day, when the account moves to a plan
@@ -3862,7 +3873,9 @@ class WebhookDelivery:
     #: The computer the event is about. Empty on a test delivery.
     computer: str
     #: The event's own ``cursor`` — what to pass as ``since=`` to the socket to
-    #: read on from it.
+    #: read on from it. A value beginning ``test:`` (a test delivery) or
+    #: ``body:`` (an event that carried no cursor) is not a stream position: do
+    #: not pass it as ``since=``.
     cursor: str
     #: ``"pending"`` (an attempt is scheduled), ``"in_flight"`` (one is running),
     #: ``"delivered"`` (a 2xx came back), ``"exhausted"`` (eight attempts
@@ -4282,8 +4295,8 @@ class PublicUrls:
     """
 
     #: Whether this computer's URLs can answer here: ``False`` where public URLs
-    #: are off or the account's plan includes none, with :attr:`reason` saying
-    #: which.
+    #: are off, the account's plan includes none, or the computer runs macOS,
+    #: which does not support them, with :attr:`reason` saying which.
     enabled: bool
     #: Why :attr:`enabled` is false. ``None`` while it is true.
     reason: str | None
@@ -4708,16 +4721,18 @@ class SecretBindingArgs(_SecretBindingId, total=False):
     at most 64 characters.
 
     ``file`` is the file the value is published as,
-    ``/run/mandala-secrets/user/files/<file>``: lowercase letters, digits, ``-``
+    ``/run/mandala-secrets/user/files/<file>``, or on macOS
+    ``/var/run/mandala-secrets/files/<file>``: lowercase letters, digits, ``-``
     and ``_``, starting with a letter, at most 48 characters. For what a program
     reads from a path. A file may hold any bytes. A replaced value is also sent
-    to a running computer's file, asynchronously and on a best-effort basis:
-    :attr:`~mandala_computer.Computer.secrets_pending` says whether it landed,
-    and the next start or restart always delivers the latest.
+    to a running Linux computer's file, asynchronously and on a best-effort
+    basis: :attr:`~mandala_computer.Computer.secrets_pending` says whether it
+    landed, and the next start or restart always delivers the latest. A running
+    macOS computer is sent nothing: stop it and start it to deliver the latest.
 
     ``revision_id`` is for a rebind only: naming the revision the computer holds
-    now keeps it; leaving it out records the latest. Every start and restart
-    delivers each secret's latest value regardless.
+    now keeps it; leaving it out records the latest. Every start, and every
+    restart of a Linux computer, delivers each secret's latest value regardless.
     """
 
     env: str
@@ -4752,16 +4767,18 @@ class SecretBinding:
     ``revision_id`` is the revision last delivered to the computer: every start
     and restart delivers the secret's latest value and moves it there, and so
     does a replaced value that reaches the running computer live — sent
-    asynchronously and best-effort, so it may not. Exactly one of ``env`` and
-    ``file`` is set. Names and revisions only: no value is ever returned.
+    asynchronously and best-effort, so it may not. On a macOS computer only a
+    start from stopped delivers. Exactly one of ``env`` and ``file`` is set.
+    Names and revisions only: no value is ever returned.
     """
 
     secret_id: str
     revision_id: str
     #: The environment variable the value is published under, or ``None``.
     env: str | None = None
-    #: The file under ``/run/mandala-secrets/user/files`` the value is
-    #: published as, or ``None``.
+    #: The file under ``/run/mandala-secrets/user/files`` (on macOS
+    #: ``/var/run/mandala-secrets/files``) the value is published as, or
+    #: ``None``.
     file: str | None = None
 
     @classmethod
@@ -6005,8 +6022,10 @@ class CreditGrant:
     period_start: str
     #: The exclusive end of the current grant period, RFC 3339 UTC.
     period_end: str
-    #: What was actually issued this period, upgrade differences included. A
-    #: downgrade does not lower it.
+    #: What was issued this period, upgrade differences included, less what a
+    #: downgrade took back: unspent allowance, and allowance already spent above
+    #: the share for the time on each plan, which is charged as a ``clawback``
+    #: entry and may create debt.
     granted_micros: int
     #: Issued minus remaining: spending, debt settlement and removed credits —
     #: not model usage alone.
@@ -6029,16 +6048,17 @@ class CreditEntry:
     #: The journal sequence number. Pass the page's
     #: :attr:`CreditReport.next_before`, not this, to read older entries.
     id: int
-    #: The lot credited or expired; ``None`` for a debit that spans lots.
+    #: The lot a ``credit``, ``expire`` or ``debt_settle`` entry applies to;
+    #: always ``None`` on ``debit``, ``compute`` and ``clawback``.
     lot_id: str | None
     #: ``credit``, ``debit``, ``compute``, ``expire``, ``clawback`` or
     #: ``debt_settle``. An open set. The amount's DIRECTION depends on it, so do
     #: not sum entries without reading this. On pay as you go a ``compute`` entry
     #: is one host's share of one day, so add them up to get the day.
     kind: str
-    #: Never negative: a ``credit`` adds a lot, a ``debit`` or ``clawback``
-    #: consumes credits (and may create debt), an ``expire`` removes a
-    #: remainder, and a ``debt_settle`` applies a new credit to existing debt.
+    #: Never negative: a ``credit`` adds a lot, a ``debit``, ``compute`` or
+    #: ``clawback`` consumes credits (and may create debt), an ``expire`` removes
+    #: a remainder, and a ``debt_settle`` applies a new credit to existing debt.
     amount_micros: int
     #: The debt THIS entry created — not the account's running debt.
     debt_micros: int
@@ -6075,14 +6095,16 @@ class CreditReport:
     dollar — and already includes the platform's markup on model usage.
 
     :attr:`available_micros` is the figure a funded agent run is admitted
-    against: the balance minus debt and the credits held for model calls in
-    flight. It can be negative, and is zero while :attr:`frozen`.
+    against: the balance minus debt, the credits held for model calls in
+    flight, and pay-as-you-go compute priced but not yet charged. It can be
+    negative, and is zero while :attr:`frozen`.
     """
 
     #: Unexpired, unspent lot remainders, summed.
     balance_micros: int
-    #: Balance minus debt and held credits. May be negative; zero while frozen.
-    #: Not a promise that a funded run will be admitted.
+    #: Balance minus debt, held credits and pay-as-you-go compute priced but not
+    #: yet charged. May be negative; zero while frozen. Not a promise that a
+    #: funded run will be admitted.
     available_micros: int
     #: Reserved for model calls in progress.
     held_micros: int
@@ -6109,14 +6131,20 @@ class CreditReport:
     #: set. ``None`` from a platform that does not say.
     billing_mode: str | None = None
     #: On pay as you go, what the account's computers cost an hour right now, in
-    #: micros: compute for the running ones, disk for every one that exists.
-    #: ``None`` on any other billing mode, and while the platform cannot read
-    #: every computer's state, rather than a figure that would be short.
+    #: micros: compute for the running ones (and any your own templates are
+    #: booting to prepare fast launches), disk for every one that exists (none
+    #: while the balance is used up). macOS computers are not counted: where a
+    #: Mac is charged for, it is by the UTC day, which :attr:`runway_seconds`
+    #: allows for. ``None`` on any other billing mode, and while the platform
+    #: cannot read every computer's state, rather than a figure that would be
+    #: short.
     burn_micros_per_hour: int | None = None
-    #: On pay as you go, how many seconds the balance lasts at that rate. ``0``
-    #: once it has run out (running computers are then suspended and nothing new
-    #: starts); ``None`` when nothing is burning, when the burn is unknown, and on
-    #: any other billing mode.
+    #: On pay as you go, how many seconds the balance lasts at that burn and with
+    #: any Mac's daily charge. ``0`` once it is used up, even with nothing burning
+    #: (running computers are then suspended, or stopped where a session cannot
+    #: be saved, and nothing new starts); ``None`` when nothing is burning and the
+    #: credit outlasts any Mac days still to be charged for, when the burn is
+    #: unknown, and on any other billing mode.
     runway_seconds: int | None = None
 
     @classmethod
@@ -6225,7 +6253,11 @@ class Operation:
 
     Most operations are already ``succeeded`` when the call that started them
     answers, because the platform did the step before answering. A clone is
-    ``running`` until its disk is copied, and a move until it lands.
+    ``running`` until its disk is copied, a macOS create until its boot ends
+    (``succeeded`` even if the boot failed: read the computer's status), a
+    snapshot restore accepted before it finished until it ends, and a move until
+    it lands. A page of operations may show an unfinished one as last observed;
+    :meth:`~mandala_computer.Operations.get` brings it up to date.
     """
 
     #: ``op_`` and 24 hex characters: the ``operation_id`` a lifecycle call answered.
@@ -6234,7 +6266,9 @@ class Operation:
     #: this version does not know is a kind, not a malformed answer.
     kind: str
     #: The computer it is about — for a create or a clone, the new one.
-    #: ``None`` only for a restore whose computer could not be named.
+    #: ``None`` for a restore whose computer could not be named, and for a create
+    #: or clone sent with an ``Idempotency-Key`` until its answer or its host
+    #: names the computer.
     computer_id: str | None
     #: ``pending`` or ``running`` while live; ``succeeded`` or ``failed`` once
     #: final. Open, for the reason :attr:`kind` is.

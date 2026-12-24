@@ -15,7 +15,7 @@ Two subcommands address a computer by name or id:
     An interactive shell in the guest, over the platform's terminal websocket —
     a PTY the platform keeps alive server-side. Disconnecting detaches the
     session rather than ending it; running the same command reattaches and
-    replays recent output. ``--session`` names one of several.
+    replays the last 128 KiB of its output. ``--session`` names one of several.
 
 ``mandala-py scp <src> <dst>``
     Copy one file in or out, ``scp``-style: the side spelled
@@ -2871,7 +2871,11 @@ def _secrets_parser(sub: Any) -> None:
     get.add_argument("--json", action="store_true", help="the secret as JSON")
     get.set_defaults(fn=_cmd_secrets_get)
 
-    rm = verbs.add_parser("rm", help="delete a secret, by name or id")
+    rm = verbs.add_parser(
+        "rm",
+        help="delete a secret, by name or id; suspended sessions and memory snapshots "
+        "that hold it are lost",
+    )
     rm.add_argument("name", metavar="NAME")
     rm.add_argument("--workspace", metavar="ID", help=scope)
     rm.add_argument(
@@ -4469,13 +4473,15 @@ def _webhooks_parser(sub: Any) -> None:
         "--event",
         action="append",
         metavar="TYPE",
-        help="an event type to deliver; repeat for several. Omit for every type",
+        help="an event type to deliver; repeat for several. Omit for every type. Windows "
+        "computers never send window.*, clipboard.changed, computer.ready or process.exited",
     )
     create.add_argument(
         "--computer",
         action="append",
         metavar="ID",
-        help="a computer id to deliver for; repeat for several. Omit for every computer",
+        help="a computer id to deliver for; repeat for several. Omit for every computer. "
+        "macOS computers send no webhook events",
     )
     create.add_argument("--disabled", action="store_true", help="create it switched off")
     create.add_argument("--json", action="store_true", help=_ALREADY_JSON)

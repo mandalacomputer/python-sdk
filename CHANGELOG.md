@@ -39,6 +39,45 @@ This is the summary you read to decide whether to upgrade.
   transfers, the 1000-thread limit, retained results and artifacts removed before
   `expires_at`, why an agent schedule pauses itself, and idle suspension, which a
   host can have switched off.
+- Documentation for secrets. On a macOS computer a replaced value is never sent
+  while it runs, `restart()` is refused while secrets are bound (stop it, then
+  start it), and files are under `/var/run/mandala-secrets/files`. On Linux a
+  replaced variable reaches every `exec`, not only `desktop=True`.
+  `secrets.delete()` makes suspended sessions and memory snapshots saved with the
+  secret unusable even if it was unbound first, and cuts off a computer whose
+  egress proxy signs in with it. `mandala-py secrets rm --help` says so too.
+- Documentation for `usage.read()`: a `degraded` window that includes written-off
+  history stays degraded, so do not poll until it is `False`; macOS computers are
+  in no total, and neither flag is set for it; the default window is at most the
+  last 62 days; on pay as you go compute and disk are priced from these figures.
+  `UsagePeriod.source` can be `subscription-projected`, whose `end` is an
+  estimate, and `calendar-month` does not mean there is no subscription.
+- Documentation for `credits.read()`: a downgrade lowers `granted_micros` and can
+  add a `clawback` entry and debt; `lot_id` is always `None` on `debit`, `compute`
+  and `clawback`; `available_micros` leaves out compute not yet charged;
+  `burn_micros_per_hour` leaves out macOS computers, whose daily charge
+  `runway_seconds` allows for.
+- Documentation for webhooks: macOS computers send no events, and Windows
+  computers never send `window.*`, `clipboard.changed`, `computer.ready` or
+  `process.exited` (`mandala-py webhooks create --help` says so too); events from
+  inside a computer are rate limited and not sent over 16 KiB; a test delivery has
+  no `seq` or `cursor`, and a delivery `cursor` beginning `test:` or `body:` is
+  not a stream position.
+- Documentation for public URLs: macOS computers do not support them
+  (`UNSUPPORTED_ON_MACOS`), a stopped or suspended computer's URL answers 503 and
+  is never resumed by traffic, a request ends after five minutes, and a new
+  account's URLs show a browser a warning page first.
+- Documentation for errors and retries: the rate limit is counted in cost units
+  and one API key gets half of it; a 504 can be the platform's own deadline, after
+  which the work may have happened; `MACOS_LICENCE_REQUIRED` also refuses a clone;
+  a changed `expect`, a restart of a suspended computer and a suspend of a stopped
+  one do not clear by waiting; and a create or clone resent under its key after a
+  `5xx` returns the computer once the platform knows which one it made.
+- Documentation corrected for: which operations are still `running` when their
+  call returns, the SSH keys removed when the API key that added them is revoked,
+  the 32 connections a computer may hold open to the API, and a `mandala-py
+  terminal` that stops reading its output, which is disconnected and gets only the
+  last 128 KiB replayed.
 - `context=True` on a click, a keystroke, `type()` or `input_batch()` on a macOS
   computer (sync and async) no longer raises `MandalaError` after the action was
   carried out. It returns an `InputContext` with `windows=None` and an `error`,

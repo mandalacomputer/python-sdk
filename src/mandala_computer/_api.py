@@ -3692,19 +3692,20 @@ def workspace_name_body(name: object) -> dict[str, Any]:
     return {"name": n}
 
 
-#: The header every lifecycle call carries so that sending it again cannot do
-#: it twice (platform OPL-5127). The platform records a call that carries one
+#: The header every lifecycle call carries so that sending it again cannot do it
+#: twice (platform OPL-5127). The platform records a call that carries one
 #: before carrying it out, and for 24 hours answers the same key with the same
 #: request from that record instead of doing the call again: ``409`` with
 #: ``code: "idempotency_in_progress"`` while it runs, the original answer once
 #: it has finished. A ``5xx`` that names an ``operation_id`` is different: its
 #: outcome is unknown, and from then on the same key answers ``409`` with
-#: ``code: "idempotency_outcome_unknown"`` and never the result, so read the
-#: computer or its operation instead. A ``5xx`` that names none may have been
-#: refused before the call was sent anywhere, which releases the key, and the
-#: same call under it is carried out; so resending under the same key is safe
-#: after any ``5xx``. Keys are kept per credential scope. A different request
-#: under the same key is a ``422``.
+#: ``code: "idempotency_outcome_unknown"`` and never the result — except a
+#: create or clone, whose key returns the computer once the platform has learnt
+#: which one the call made — so read the computer or its operation instead. A
+#: ``5xx`` that names none may have been refused before the call was sent
+#: anywhere, which releases the key, and the same call under it is carried out;
+#: so resending under the same key is safe after any ``5xx``. Keys are kept per
+#: credential scope. A different request under the same key is a ``422``.
 IDEMPOTENCY_KEY_HEADER = "Idempotency-Key"
 
 _IDEMPOTENCY_KEY = re.compile(r"[\x21-\x7e]{1,255}")
@@ -4236,7 +4237,8 @@ def secret_bindings_body(
 
     Each binding names one secret by id and publishes it under exactly one of
     ``env`` (an environment variable in the desktop session) and ``file``
-    (``/run/mandala-secrets/user/files/<file>``). No secret, variable name or
+    (``/run/mandala-secrets/user/files/<file>``, or on macOS
+    ``/var/run/mandala-secrets/files/<file>``). No secret, variable name or
     file name twice; a variable and a file may share a spelling, since they are
     two namespaces. A key this does not know is refused rather than dropped: a
     misspelt ``revision_id`` left out would silently record the latest instead.

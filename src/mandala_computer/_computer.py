@@ -1902,7 +1902,7 @@ class ComputerFields:
     @property
     def secrets_pending(self) -> bool | None:
         """Whether this computer is missing a change to its secrets that a
-        restart would deliver.
+        restart (on macOS, a stop and a start) would deliver.
 
         Three answers, and the third matters:
 
@@ -1914,14 +1914,15 @@ class ComputerFields:
           is true.
         * ``None`` — the platform could not check: the current values could not
           be read, or the last delivery predates its record of the names. A
-          restart makes it known. Never folded into ``False``. Also what a
-          computer with bindings reads when the field is missing, which the
-          platform documents it never is.
+          restart (on macOS, a stop and a start) makes it known. Never folded
+          into ``False``. Also what a computer with bindings reads when the
+          field is missing, which the platform documents it never is.
 
-        A value replaced for a secret bound as a file reaches a running
+        A value replaced for a secret bound as a file reaches a running Linux
         computer live and is pending only if that did not land; one bound as a
-        variable is live for new shells on images that support it, and waits
-        for a restart otherwise.
+        variable is live for new shells and every ``exec`` on images that
+        support it, and waits for a restart otherwise. Nothing replaced reaches
+        a running macOS computer.
         """
         said = _wire(self._data, "secrets_pending")
         if said is _Wire.TRUE:
@@ -3144,18 +3145,22 @@ class Computer(ComputerFields):
 
         Desktop credentials do not survive this — see :attr:`vnc`.
 
-        A computer with secrets bound has them delivered again as it comes
+        A macOS computer with secrets bound refuses this with a
+        :class:`~mandala_computer.ConflictError`, ``reason`` ``unsupported``:
+        stop it and start it instead.
+
+        A Linux computer with secrets bound has them delivered again as it comes
         back, and reads ``running`` a few seconds before they land: a command
         run in between sees them unset. :meth:`wait_for_secrets` after this
         waits for them on a platform that reports that redelivery, as
-        :attr:`secrets_delivering` true until they are applied. On one that
-        does not, ``secrets_delivering`` may read false before they land, and
-        the wait returns as soon as it does. On a platform that predates the
-        field it is ``None``, and the wait instead compares the receipt's
-        generation (:attr:`secrets_applied`) with :attr:`secrets_generation`,
-        returning once the receipt has caught up. Either way the wait can return
-        before the values land, so a command that must not run without its
-        secrets checks for them itself.
+        :attr:`secrets_delivering` true until they are applied. On one that does
+        not, ``secrets_delivering`` may read false before they land, and the
+        wait returns as soon as it does. On a platform that predates the field
+        it is ``None``, and the wait instead compares the receipt's generation
+        (:attr:`secrets_applied`) with :attr:`secrets_generation`, returning
+        once the receipt has caught up. Either way the wait can return before
+        the values land, so a command that must not run without its secrets
+        checks for them itself.
         """
         resp = self._t.request(
             "POST",
@@ -3721,9 +3726,10 @@ class Computer(ComputerFields):
 
         See :class:`~mandala_computer.PublicUrls`. Any role may read them, and
         they are listed whether or not they can answer: ``enabled`` is
-        ``False``, with a ``reason``, where public URLs are off or the plan
-        includes none. While a change of this computer's workspace is unsettled
-        this raises :class:`~mandala_computer.ConflictError`.
+        ``False``, with a ``reason``, where public URLs are off, the plan
+        includes none, or the computer runs macOS, which does not support them.
+        While a change of this computer's workspace is unsettled this raises
+        :class:`~mandala_computer.ConflictError`.
         """
         path = _api.computer_public_urls(self.id)
         data = self._t.json_object("GET", path)
@@ -3738,18 +3744,20 @@ class Computer(ComputerFields):
     ) -> PublicUrl:
         """Serve ``port`` inside this computer at ``https://<label>.<base_domain>``.
 
-        The app must listen on ``0.0.0.0:<port>``, not ``127.0.0.1``. Without a
-        ``label`` the platform picks one like ``brave-otter-3f2a``. ``access``
-        is ``"public"`` (anyone with the link) or ``"private"``. Omitted access
-        defaults to public on paid plans and private on trials; trials cannot
-        request public access. Private URLs accept an account API key that
-        does not expire (a workspace-scoped key only on that workspace's
-        computers, a key limited to computers only on those; a key with an
-        expiry or a guest token gets 401), or a browser signed in to the URL
-        through the dashboard's Open button. The API key never reaches the app.
-        Creating or changing a URL with a key that expires is refused with
-        :class:`~mandala_computer.PermissionDeniedError` (403), since the URL
-        would outlive the key.
+        The app must listen on ``0.0.0.0:<port>``, not ``127.0.0.1``. A stopped
+        or suspended computer's URL answers 503 and traffic never resumes it,
+        and any request still open after five minutes is ended, WebSockets
+        included. Without a ``label`` the platform picks one like
+        ``brave-otter-3f2a``. ``access`` is ``"public"`` (anyone with the link)
+        or ``"private"``. Omitted access defaults to public on paid plans and
+        private on trials; trials cannot request public access. Private URLs
+        accept an account API key that does not expire (a workspace-scoped key
+        only on that workspace's computers, a key limited to computers only on
+        those; a key with an expiry or a guest token gets 401), or a browser
+        signed in to the URL through the dashboard's Open button. The API key
+        never reaches the app. Creating or changing a URL with a key that
+        expires is refused with :class:`~mandala_computer.PermissionDeniedError`
+        (403), since the URL would outlive the key.
 
         A port outside 1 to 65535, port 22, an empty label or another access
         raises :class:`ValueError` before any request. The platform's refusals
@@ -3762,9 +3770,10 @@ class Computer(ComputerFields):
         ``PUBLIC_ACCESS_REQUIRES_PLAN`` (a 402: trials allow only private URLs),
         ``PUBLIC_URLS_BLOCKED`` (a 403: the platform turned them off for this
         computer or account), ``PUBLIC_URLS_DISABLED`` (a 404 that means public
-        URLs are not enabled here, not that the computer is missing), and
-        ``RATE_LIMITED`` (too many made by the account in 24 hours, deleted
-        ones included, with ``Retry-After``).
+        URLs are not enabled here, not that the computer is missing),
+        ``UNSUPPORTED_ON_MACOS`` (a 409 that never clears: a macOS computer has
+        no public URLs), and ``RATE_LIMITED`` (too many made by the account in
+        24 hours, deleted ones included, with ``Retry-After``).
         """
         body = _api.public_url_body(port=port, label=label, access=access, create=True)
         path = _api.computer_public_urls(self.id)
@@ -3782,7 +3791,8 @@ class Computer(ComputerFields):
         The label is the URL and never changes: delete the URL and make another
         for a new name. Naming neither ``port`` nor ``access`` raises
         :class:`ValueError` before any request, as does a value
-        :meth:`create_public_url` would refuse.
+        :meth:`create_public_url` would refuse. On a macOS computer this is
+        refused with ``UNSUPPORTED_ON_MACOS``, as a create is.
         """
         body = _api.public_url_body(port=port, access=access, create=False)
         path = _api.computer_public_url(self.id, url_id)
@@ -3895,11 +3905,16 @@ class Computer(ComputerFields):
 
         Each binding is a :class:`~mandala_computer.SecretBindingArgs`: a
         ``secret_id`` and exactly one of ``env`` and ``file``. The new values
-        reach the desktop at the next start or restart, and a binding that
-        names the revision the computer holds now keeps it. Binding a computer
-        for the first time needs it STOPPED. Pass the ``version`` a
-        :meth:`secrets` read answered to change only that list: a
+        reach the desktop at the next start, or restart on Linux; on a running
+        Linux computer whose image supports it, new shells and every ``exec``
+        see changed environment variables within seconds. A binding that names
+        the revision the computer holds now keeps it. Binding a computer for the
+        first time needs it STOPPED. Pass the ``version`` a :meth:`secrets` read
+        answered to change only that list: a
         :class:`~mandala_computer.ConflictError` if it has changed since.
+
+        A binding removed or renamed is deleted from a running macOS computer at
+        once, though programs already running keep what they read.
 
         A list the platform would refuse raises :class:`ValueError` before any
         request is made.
