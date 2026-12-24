@@ -3019,12 +3019,14 @@ class Secrets:
 
         Unbinding first does not save memory: a suspended session or memory
         snapshot saved while the secret was bound can never be resumed or
-        restored after the delete. To keep a suspended session, resume the
-        computer, bind the new secret and restart it (on macOS, stop it and start
-        it) before the delete. Nothing does the same for a memory snapshot: keep
-        the secret for as long as you may want to restore it. A computer whose
-        egress proxy signs in with it has every new connection refused until its
-        proxy is saved naming a secret that exists.
+        restored after the delete. So before the delete, resume a suspended
+        computer and save the open work, then bind the new secret and restart it
+        (on macOS, stop it and start it). The restart ends the programs that were
+        running: resuming only gives you the chance to save. Nothing does the
+        same for a memory snapshot: keep the secret for as long as you may want
+        to restore it. A computer whose egress proxy signs in with it has every
+        new connection refused until its proxy is saved naming a secret that
+        exists.
         """
         self._t.request(
             "DELETE",

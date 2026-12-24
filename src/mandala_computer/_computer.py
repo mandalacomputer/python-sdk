@@ -2004,6 +2004,12 @@ class ComputerFields:
             # waited on, as every other wait here reads that silence (see
             # _nothing_admitted).
             if self._nothing_admitted():
+                if self.status == "suspended":
+                    return MandalaError(
+                        f"{self.id} is suspended, and nothing is delivering its secrets: "
+                        "start() resumes it with the values it already held. To deliver the "
+                        "latest, call stop() then start(), which discards the saved session"
+                    )
                 return MandalaError(
                     f"{self.id} is {self.status!r}, and secrets are delivered only as it "
                     "starts: call start()"
@@ -4370,10 +4376,14 @@ class Computer(ComputerFields):
         the timeout when no delivery is coming: a delivery that failed (its host
         stops the computer, and the error carries :attr:`secrets_error`), a
         computer that is stopped or suspended while the platform says it has
-        admitted no start — :meth:`start` is what delivers its secrets — and a
-        create's computer that is stopped because its first start failed
-        (:attr:`start_error`). A host that does not say whether a start is under
-        way is waited on.
+        admitted no start, and a create's computer that is stopped because its
+        first start failed (:attr:`start_error`). A host that does not say
+        whether a start is under way is waited on.
+
+        :meth:`start` delivers the secrets of a stopped computer, but only
+        resumes a suspended one with the values it already held. Returning means
+        no delivery is in progress, not that the latest values arrived:
+        :attr:`secrets_pending` says that.
 
         ``expect_secrets`` is for a caller that knows secrets are bound, such as
         one that just created the computer with them. A read that leaves the

@@ -3549,8 +3549,8 @@ c.secrets_delivering  # True while values are on their way in; wait_for_secrets(
 never folded into `False`. A start from stopped, or a restart on Linux, always
 delivers the latest values. Starting a suspended computer delivers nothing: it
 resumes with the values it already held. `stop()` then `start()` delivers the
-latest but discards the suspended session; on Linux you can resume it and then
-`restart()`.
+latest but discards the suspended session. To save its work first, resume it,
+then `restart()` it (on macOS, `stop()` and `start()`): that ends the session too.
 
 A running macOS computer is never sent a new or replaced value, and `restart()`
 on one raises `ConflictError` (`reason == "unsupported"`) while any secret is
@@ -3561,9 +3561,10 @@ Deleting a secret does not recall a value already delivered, but nothing more is
 delivered after it, so a computer still bound to it cannot start again until the
 binding is removed. Unbinding first does not save memory: a suspended session or
 memory snapshot saved while the secret was bound can never be resumed or restored
-after the delete. To rotate without losing a suspended session, resume the
-computer, bind the new secret and restart it (on macOS, `stop()` and `start()`)
-before you delete the old one. Nothing does the same for a memory snapshot: it
+after the delete. So before you delete the old secret of a suspended computer,
+resume it and save the open work, then bind the new secret and restart it (on
+macOS, `stop()` and `start()`). The restart ends the programs that were running:
+resuming only gives you the chance to save. Nothing does the same for a memory snapshot: it
 needs the old secret however the computer is rebound, so keep that secret for as
 long as you may want to restore the snapshot. A computer whose egress proxy signs
 in with the secret has every new connection refused until its proxy is saved

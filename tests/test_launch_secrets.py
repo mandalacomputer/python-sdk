@@ -172,6 +172,26 @@ def test_wait_refuses_a_stopped_computer_nobody_is_starting(monkeypatch):
         )
 
 
+SUSPENDED_MESSAGE = (
+    "launch-42 is suspended, and nothing is delivering its secrets: start() resumes it with "
+    "the values it already held. To deliver the latest, call stop() then start(), which "
+    "discards the saved session"
+)
+
+
+def suspended_steps():
+    """Suspended with a replaced value outstanding, and nobody starting it."""
+    row = bound(False, status="suspended", running_ram_mb=0, secrets_pending=True)
+    return [step("GET", "/launch-42", row), step("GET", "/launch-42", row)]
+
+
+def test_wait_on_a_suspended_computer_does_not_say_a_start_delivers(monkeypatch):
+    with pytest.raises(mc.MandalaError) as caught:
+        wait_sync(monkeypatch, suspended_steps())
+    assert not isinstance(caught.value, mc.TimeoutError)
+    assert str(caught.value) == SUSPENDED_MESSAGE
+
+
 def test_wait_rides_through_an_admitted_start(monkeypatch):
     admitted = bound(False, status="stopped", running_ram_mb=1024)
     scenario, c = wait_sync(
@@ -461,6 +481,20 @@ async def test_async_wait_refuses_a_stopped_computer_nobody_is_starting(monkeypa
         c = await client.computers.get("launch-42")
         with pytest.raises(mc.MandalaError, match="secrets are delivered only as it starts"):
             await c.wait_for_secrets()
+
+
+async def test_async_wait_on_a_suspended_computer_does_not_say_a_start_delivers(monkeypatch):
+    scenario = Scenario(suspended_steps())
+    scenario.install(monkeypatch, async_resources, async_computers)
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(scenario.handle)) as http,
+        mc.AsyncClient("com_test", base_url=BASE, http_client=http) as client,
+    ):
+        c = await client.computers.get("launch-42")
+        with pytest.raises(mc.MandalaError) as caught:
+            await c.wait_for_secrets()
+    assert not isinstance(caught.value, mc.TimeoutError)
+    assert str(caught.value) == SUSPENDED_MESSAGE
 
 
 async def test_async_wait_refuses_nothing_admitted_even_when_the_bindings_are_left_out(

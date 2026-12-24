@@ -46,6 +46,16 @@ def _doc(member: Any) -> str:
             AsyncSecrets.delete,
             "Nothing does the same for a memory snapshot: keep the secret",
         ),
+        (
+            Secrets.delete,
+            AsyncSecrets.delete,
+            "resume a suspended computer and save the open work, then bind the new secret",
+        ),
+        (
+            Secrets.delete,
+            AsyncSecrets.delete,
+            "The restart ends the programs that were running: resuming only gives you the chance",
+        ),
         (mc.Computer.public_urls, mc.AsyncComputer.public_urls, "the computer runs macOS"),
         (
             mc.Computer.create_public_url,

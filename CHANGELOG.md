@@ -39,12 +39,17 @@ This is the summary you read to decide whether to upgrade.
   transfers, the 1000-thread limit, retained results and artifacts removed before
   `expires_at`, why an agent schedule pauses itself, and idle suspension, which a
   host can have switched off.
+- `wait_for_secrets()` (sync and async) on a suspended computer no longer says that
+  `start()` delivers its secrets. The message says that `start()` resumes it with
+  the values it already held, and that `stop()` then `start()` delivers the latest
+  but discards the saved session. It is still a `MandalaError`, raised at once.
 - Documentation for secrets. On a macOS computer a replaced value is never sent
   while it runs, `restart()` is refused while secrets are bound (stop it, then
   start it), and files are under `/var/run/mandala-secrets/files`. On Linux a
   replaced variable reaches every `exec`, not only `desktop=True`. Starting a
   suspended computer delivers nothing: it resumes with the values it already held.
-  `secrets.delete()` makes suspended sessions and memory snapshots saved with the
+  The restart that delivers a new value ends the running programs, so save the open
+  work first. `secrets.delete()` makes suspended sessions and memory snapshots saved with the
   secret unusable even if it was unbound first, and cuts off a computer whose
   egress proxy signs in with it. `mandala-py secrets rm --help` says so too.
 - Documentation for `usage.read()`: a `degraded` window that includes written-off

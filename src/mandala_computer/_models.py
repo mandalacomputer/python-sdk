@@ -4738,7 +4738,8 @@ class SecretBindingArgs(_SecretBindingId, total=False):
 
     Starting a suspended computer delivers nothing: it resumes with the values it
     already held. Stop it and start it to deliver the latest, which discards the
-    suspended session, or on Linux resume it and then restart it.
+    suspended session. To save its work first, resume it, then restart it (on
+    macOS, stop it and start it): that ends the session too.
     """
 
     env: str
