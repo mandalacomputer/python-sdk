@@ -797,20 +797,26 @@ class AsyncSnapshots:
         new one. A cancellation of the wait (``asyncio.CancelledError``) or a
         ``KeyboardInterrupt`` is re-raised unchanged, with
         ``idempotency_key``, ``operation_id`` and ``ack`` noted on it: the
-        restore itself goes on running.
+        restore itself goes on running. Before the platform has answered,
+        whatever ``wait`` is, only ``idempotency_key`` is noted: look for the
+        restore with
+        ``await client.operations.list(idempotency_key=err.idempotency_key)``.
         """
         check_wait_args(timeout, poll)
         sent = _api.restore_headers(idempotency_key)
         key = sent[_api.IDEMPOTENCY_KEY_HEADER]
-        ack = LifecycleAck.from_response(
-            await self._t.request(
+        try:
+            answer = await self._t.request(
                 "POST",
                 _api.snapshot_action(snapshot_id, "restore"),
                 headers=sent,
                 # Some restores are answered only once they have finished.
                 timeout=timeout if wait else None,
             )
-        )
+        except (asyncio.CancelledError, KeyboardInterrupt) as err:
+            _mark_interrupted(err, None, key)
+            raise
+        ack = LifecycleAck.from_response(answer)
         if not (wait and ack.accepted):
             return ack
         op_id = _restore_operation_to_wait_on(ack, snapshot_id, key)

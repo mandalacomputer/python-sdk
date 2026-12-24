@@ -29,7 +29,10 @@ This is the summary you read to decide whether to upgrade.
   `timeout`, 45 minutes by default. Restoring a disk snapshot onto a Linux
   computer that holds secrets is answered only once the restore has finished,
   so one longer than the client's 60 seconds raised `RequestTimeoutError` while
-  it carried on. With `wait=False` the client's own timeout still applies.
+  it carried on. With `wait=False` the client's own timeout still applies. A
+  `KeyboardInterrupt` or task cancellation before the platform has answered now
+  carries the restore's `idempotency_key`, so a retry can use it instead of
+  starting a second restore.
 - `mandala-py ssh`, `ssh --setup` and `ssh-access` on a macOS computer say that
   macOS does not support SSH, instead of advising to create a new computer.
 - A 402 that ends an OpenAI agent run because your Mandala plan or pay-as-you-go

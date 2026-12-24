@@ -664,6 +664,22 @@ def test_restore_interrupted_between_polls_is_reraised_with_the_key(
     assert (err.idempotency_key, err.operation_id) == ("k-int", OP_ID)
 
 
+@pytest.mark.parametrize("wait", [True, False])
+@respx.mock
+def test_restore_interrupted_before_any_answer_is_reraised_with_only_the_key(wait: bool) -> None:
+    sent: list[str] = []
+
+    def interrupted(request: httpx.Request) -> httpx.Response:
+        sent.append(request.headers["Idempotency-Key"])
+        raise KeyboardInterrupt
+
+    respx.post(RESTORE_URL).mock(side_effect=interrupted)
+    with pytest.raises(KeyboardInterrupt) as caught:
+        client().snapshots.restore("snap-1", wait=wait)
+    assert type(caught.value) is KeyboardInterrupt
+    assert vars(caught.value) == {"idempotency_key": sent[0]}
+
+
 @respx.mock
 def test_restore_checks_its_wait_arguments_before_sending() -> None:
     route = respx.post(RESTORE_URL).mock(return_value=finished())
@@ -812,6 +828,37 @@ async def test_async_restore_cancelled_between_polls_is_reraised_with_the_key() 
     err: Any = caught[0]
     assert (err.idempotency_key, err.operation_id) == ("k-cancel", OP_ID)
     assert err.ack.operation_id == OP_ID
+
+
+@pytest.mark.parametrize("wait", [True, False])
+async def test_async_restore_cancelled_before_any_answer_is_reraised_with_only_the_key(
+    wait: bool,
+) -> None:
+    caught: list[BaseException] = []
+    sent: list[str] = []
+
+    async def held(request: httpx.Request) -> httpx.Response:
+        sent.append(request.headers["Idempotency-Key"])
+        await asyncio.sleep(30)
+        return finished()
+
+    async def restoring() -> None:
+        try:
+            await aclient().snapshots.restore("snap-1", wait=wait)
+        except asyncio.CancelledError as err:
+            caught.append(err)
+            raise
+
+    with respx.mock:
+        respx.post(RESTORE_URL).mock(side_effect=held)
+        task = asyncio.create_task(restoring())
+        while not sent:
+            await asyncio.sleep(0.001)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert type(caught[0]) is asyncio.CancelledError
+    assert vars(caught[0]) == {"idempotency_key": sent[0]}
 
 
 async def test_async_restore_without_waiting_reports_it_accepted() -> None:
