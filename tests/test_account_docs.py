@@ -15,8 +15,8 @@ import pytest
 
 import mandala_computer as mc
 from mandala_computer import _cli
-from mandala_computer._async_resources import AsyncComputers, AsyncUsage
-from mandala_computer._resources import Computers, Usage
+from mandala_computer._async_resources import AsyncComputers, AsyncSecrets, AsyncUsage
+from mandala_computer._resources import Computers, Secrets, Usage
 
 
 def _doc(member: Any) -> str:
@@ -31,7 +31,21 @@ def _doc(member: Any) -> str:
             mc.AsyncComputer.restart,
             "A macOS computer with secrets bound refuses this",
         ),
-        (mc.Computer.set_secrets, mc.AsyncComputer.set_secrets, "restart on Linux"),
+        (
+            mc.Computer.set_secrets,
+            mc.AsyncComputer.set_secrets,
+            "a suspended computer resumes with the values it already held",
+        ),
+        (
+            Secrets.replace,
+            AsyncSecrets.replace,
+            "starting a suspended computer resumes it with the values it already held",
+        ),
+        (
+            Secrets.delete,
+            AsyncSecrets.delete,
+            "Nothing does the same for a memory snapshot: keep the secret",
+        ),
         (mc.Computer.public_urls, mc.AsyncComputer.public_urls, "the computer runs macOS"),
         (
             mc.Computer.create_public_url,
@@ -68,6 +82,11 @@ def _help(argv: list[str], capsys: pytest.CaptureFixture[str]) -> str:
 def test_secrets_help_says_what_a_delete_loses(capsys: pytest.CaptureFixture[str]) -> None:
     printed = _help(["secrets"], capsys)
     assert "suspended sessions and memory snapshots that hold it are lost" in printed
+    # argparse prints a verb's ``help`` in its parent's listing only.
+    printed = _help(["secrets", "rm"], capsys)
+    assert "can never be resumed or restored after the delete" in printed
+    assert "even if the computer is unbound first" in printed
+    assert "egress proxy signs in with the secret has every new connection refused" in printed
 
 
 def test_webhooks_create_help_names_the_computers_that_stay_silent(

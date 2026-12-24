@@ -42,7 +42,8 @@ This is the summary you read to decide whether to upgrade.
 - Documentation for secrets. On a macOS computer a replaced value is never sent
   while it runs, `restart()` is refused while secrets are bound (stop it, then
   start it), and files are under `/var/run/mandala-secrets/files`. On Linux a
-  replaced variable reaches every `exec`, not only `desktop=True`.
+  replaced variable reaches every `exec`, not only `desktop=True`. Starting a
+  suspended computer delivers nothing: it resumes with the values it already held.
   `secrets.delete()` makes suspended sessions and memory snapshots saved with the
   secret unusable even if it was unbound first, and cuts off a computer whose
   egress proxy signs in with it. `mandala-py secrets rm --help` says so too.

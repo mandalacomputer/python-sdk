@@ -2875,6 +2875,11 @@ def _secrets_parser(sub: Any) -> None:
         "rm",
         help="delete a secret, by name or id; suspended sessions and memory snapshots "
         "that hold it are lost",
+        description="Delete a secret, by name or id. A suspended session or memory snapshot "
+        "saved while the secret was bound can never be resumed or restored after the delete, "
+        "even if the computer is unbound first. A computer whose egress proxy signs in with "
+        "the secret has every new connection refused until its proxy is saved naming a secret "
+        "that exists.",
     )
     rm.add_argument("name", metavar="NAME")
     rm.add_argument("--workspace", metavar="ID", help=scope)

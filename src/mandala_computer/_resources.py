@@ -2991,13 +2991,15 @@ class Secrets:
         raises :class:`~mandala_computer.ConflictError` and nothing changed.
 
         A Linux computer bound to it as a FILE is sent the new value while it
-        runs; one bound as an environment variable gets it at its next start or
-        restart, and — on an image that supports it — in new shells and in every
-        ``exec``, plain or ``desktop=True``, at once. Both are sent
-        asynchronously and best-effort;
+        runs; one bound as an environment variable gets it at its next start
+        from stopped or restart, and — on an image that supports it — in new
+        shells and in every ``exec``, plain or ``desktop=True``, at once. Both
+        are sent asynchronously and best-effort;
         :attr:`~mandala_computer.Computer.secrets_pending` says whether one
-        landed. A start or restart always delivers the latest. A running macOS
-        computer is sent nothing: stop it and start it to deliver the latest.
+        landed. A start from stopped, or a restart on Linux, always delivers the
+        latest; starting a suspended computer resumes it with the values it
+        already held. A running macOS computer is sent nothing: stop it and start
+        it to deliver the latest.
         """
         body = _api.secret_replace_body(value, revision_id, workspace_id)
         path = _api.secret(secret_id)
@@ -3017,9 +3019,12 @@ class Secrets:
 
         Unbinding first does not save memory: a suspended session or memory
         snapshot saved while the secret was bound can never be resumed or
-        restored after the delete, so resume such a computer first. A computer
-        whose egress proxy signs in with it has every new connection refused
-        until its proxy is saved naming a secret that exists.
+        restored after the delete. To keep a suspended session, resume the
+        computer, bind the new secret and restart it (on macOS, stop it and start
+        it) before the delete. Nothing does the same for a memory snapshot: keep
+        the secret for as long as you may want to restore it. A computer whose
+        egress proxy signs in with it has every new connection refused until its
+        proxy is saved naming a secret that exists.
         """
         self._t.request(
             "DELETE",

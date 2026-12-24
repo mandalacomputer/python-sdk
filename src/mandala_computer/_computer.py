@@ -3905,7 +3905,8 @@ class Computer(ComputerFields):
 
         Each binding is a :class:`~mandala_computer.SecretBindingArgs`: a
         ``secret_id`` and exactly one of ``env`` and ``file``. The new values
-        reach the desktop at the next start, or restart on Linux; on a running
+        reach the desktop at the next start from stopped, or restart on Linux; a
+        suspended computer resumes with the values it already held. On a running
         Linux computer whose image supports it, new shells and every ``exec``
         see changed environment variables within seconds. A binding that names
         the revision the computer holds now keeps it. Binding a computer for the

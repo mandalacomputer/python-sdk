@@ -4727,12 +4727,18 @@ class SecretBindingArgs(_SecretBindingId, total=False):
     reads from a path. A file may hold any bytes. A replaced value is also sent
     to a running Linux computer's file, asynchronously and on a best-effort
     basis: :attr:`~mandala_computer.Computer.secrets_pending` says whether it
-    landed, and the next start or restart always delivers the latest. A running
-    macOS computer is sent nothing: stop it and start it to deliver the latest.
+    landed, and the next start from stopped, or restart on Linux, always delivers
+    the latest. A running macOS computer is sent nothing: stop it and start it to
+    deliver the latest.
 
     ``revision_id`` is for a rebind only: naming the revision the computer holds
-    now keeps it; leaving it out records the latest. Every start, and every
-    restart of a Linux computer, delivers each secret's latest value regardless.
+    now keeps it; leaving it out records the latest. Every start from stopped,
+    and every restart of a Linux computer, delivers each secret's latest value
+    regardless.
+
+    Starting a suspended computer delivers nothing: it resumes with the values it
+    already held. Stop it and start it to deliver the latest, which discards the
+    suspended session, or on Linux resume it and then restart it.
     """
 
     env: str
@@ -4765,11 +4771,11 @@ class SecretBinding:
     """One secret a computer is bound to, as the platform records it.
 
     ``revision_id`` is the revision last delivered to the computer: every start
-    and restart delivers the secret's latest value and moves it there, and so
-    does a replaced value that reaches the running computer live — sent
-    asynchronously and best-effort, so it may not. On a macOS computer only a
-    start from stopped delivers. Exactly one of ``env`` and ``file`` is set.
-    Names and revisions only: no value is ever returned.
+    from stopped, and every restart on Linux, delivers the secret's latest value
+    and moves it there, and so does a replaced value that reaches the running
+    computer live — sent asynchronously and best-effort, so it may not. On a
+    macOS computer only a start from stopped delivers. Exactly one of ``env`` and
+    ``file`` is set. Names and revisions only: no value is ever returned.
     """
 
     secret_id: str
