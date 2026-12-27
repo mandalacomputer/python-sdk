@@ -353,11 +353,11 @@ def decode_result_output(
 @dataclass(frozen=True)
 class RetainedQuota:
     """How full one retained quota is: objects and bytes charged now, out of
-    its maximum. Charged includes captures in progress and deleted objects not
-    yet cleaned up, which a listing does not show. Every object is charged at
-    least 4 KiB (4096 bytes) against each byte quota, so :attr:`bytes` can be
-    well over the sum of the sizes a listing shows: a hundred empty results
-    are charged 400 KiB."""
+    its maximum. Charged includes captures in progress, captures and publishes
+    that just failed, and deleted or expired objects not yet cleaned up, none of
+    which a listing shows. Every object is charged at least 4 KiB (4096 bytes)
+    against each byte quota, so :attr:`bytes` can be well over the sum of the
+    sizes a listing shows: a hundred empty results are charged 400 KiB."""
 
     objects: int
     bytes: int

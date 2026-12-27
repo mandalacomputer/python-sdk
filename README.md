@@ -1646,7 +1646,8 @@ if result.result_id is not None:
 elif result.retained_output == "unavailable":
     ...  # asked for, and no retained result was published
     # retained_output_reason says when a limit is why: "computer_quota" or
-    # "account_quota" (clears only when objects expire or are deleted) or
+    # "account_quota" (clears when objects expire or are deleted, or within a
+    # few seconds just after a failed capture or publish) or
     # "capacity" (clears by itself).
 
 # What the computer holds, and how full its and the account's quotas are.
@@ -1927,36 +1928,46 @@ argument rather than something the client holds.
 
 **Or leave `model_key` out, and the run spends your account's Mandala AI
 credits** where the account is eligible (a plan, a supported billing country,
-funded runs enabled, and at least $0.02 available for the first model call). A
-funded run is Anthropic only, on the platform's own system prompt and tools:
-`claude-sonnet-5-5` by default, `claude-opus-5-5` the other choice. A custom
-`system`, another model or `provider="openai"` needs your own key. A blank
-`model_key` is refused rather than dropped, and so is leaving it out on a client
-whose own `http_client` sends `X-Model-Key` by default — httpx would put that
-key on the request, and the run would not be the funded one asked for.
+funded runs enabled, and enough credit for the first model call: about $0.03 on
+`claude-sonnet-5-5` or $0.06 on `claude-opus-5-5` with a short prompt, more with
+a long one). A funded run is Anthropic only, on the platform's own system prompt
+and tools: `claude-sonnet-5-5` by default, `claude-opus-5-5` the other choice. A
+custom `system`, another model or `provider="openai"` needs your own key. A
+blank `model_key` is refused rather than dropped, and so is leaving it out on a
+client whose own `http_client` sends `X-Model-Key` by default — httpx would put
+that key on the request, and the run would not be the funded one asked for.
 
 ```python
 result = c.agent("Open the settings and turn on dark mode.", max_cost_usd=1.0)
 print(f"{result.stop}, ${result.cost_usd:.2f}")
 ```
 
-`max_cost_usd` (0.25 to 20 dollars; the platform's default is 2) is an
-*admission* cap: the run will not start another model call that could take it
-past the cap, and ends with `stop == "max_cost"` instead. The call already made
-is charged in full, so `result.cost_usd` can end a little over it. Each model
-call reserves $0.25, or all remaining credit when less, down to $0.02, and
-settles at the platform's rate. Every step reports
-`step.cost_usd` — the run's total so far, not that step's own, so never sum
-them — and `step.credits_remaining_usd`, the account's available credits after
-that call, which can go negative after an overrun. Credits running out part way
-ends the run with `stop == "credits_exhausted"`; neither of these raises. A run
-the credits cannot *start* raises `InsufficientCreditsError`, whose `top_up_url`
-is the billing page to add more on, as an absolute link. A funded run's model
-provider failing reaches you as a plain `APIError` saying "Mandala AI is
-unavailable", whatever the provider's status, rather than as the class that
-would blame your key or the computer. On a run with your own key every cost
-field is `None`. `client.credits.read()` is the ledger
-these runs spend; see [AI credits](#ai-credits).
+`max_cost_usd` (0.25 to 20 dollars; the platform's default is 2) is the run's
+budget. Each model call reserves its estimated input and longest answer, at
+least $0.25, or all that remains of your credits or of `max_cost_usd` when that
+is less, and settles at the platform's rate for what it used. Its answer is
+limited to what the reservation covers, and a call that does not fit is not
+sent: the run then ends with `stop == "max_cost"` or, when it is the credits
+that ran short, `stop == "credits_exhausted"`. Neither raises, and with either
+`result.text` may be cut short. A prompt or conversation history too long to fit
+under the budget ends the run with `max_cost` before the first step, with
+nothing spent. A completed call is charged in full, so `result.cost_usd` can
+still end over the budget, for example when a fallback model is billed too.
+Every step reports `step.cost_usd` — the run's total so far, not that step's
+own, so never sum them — and `step.credits_remaining_usd`, the account's
+available credits after that call, which can go negative after an overrun.
+A run the credits cannot *start* raises `InsufficientCreditsError` from
+`agent()` and `agent_once()`, whose `top_up_url` is the billing page to add more
+on, as an absolute link. `agent_stream()` raises it too when the credits do not
+cover the prompt. The check before the start counts the prompt only, so when
+they do not cover the conversation history (`messages` or `thread_id`), the
+stream opens and yields an `AgentFailed` with `status` 402 and `top_up_url`
+instead. Nothing is spent either way. A funded run's model provider failing
+reaches you as a plain `APIError` saying "Mandala AI is unavailable", whatever
+the provider's status, rather than as the class that would blame your key or the
+computer. On a run with your own key every cost field is `None`.
+`client.credits.read()` is the ledger these runs spend; see
+[AI credits](#ai-credits).
 
 Select `model="gpt-6.1-sol"` with `model_key=os.environ["OPENAI_API_KEY"]`
 for the hosted OpenAI Responses driver. `provider="openai"` also selects that
@@ -2038,8 +2049,8 @@ this SDK was written. The others the platform documents:
 | `rate_limited` | The account's API rate budget ran out mid-run. |
 | `refusal` | The model declined. |
 | `pause_turn` | The model kept pausing its turn. |
-| `credits_exhausted` | A funded run's AI credits became unavailable. |
-| `max_cost` | A funded run's next model call could pass `max_cost_usd`. |
+| `credits_exhausted` | A funded run's AI credits were unavailable, or did not cover the next model call or a full answer. `text` may be cut short. |
+| `max_cost` | The same, for what was left under `max_cost_usd`. With no steps, the prompt or history did not fit under the cap. |
 | `incomplete` | OpenAI left its response unfinished. |
 | `safety_check` | OpenAI wants an action approved before it goes on. |
 
@@ -2195,14 +2206,25 @@ each run without its steps.
 What refuses a run before it holds the computer is raised by the start, as
 `agent()` raises it: `NotFoundError` for an unknown computer or thread,
 `ConflictError` for a computer that is not running, is already driven or is
-changing workspace, `InsufficientCreditsError` for a funded run the credits
-cannot start. Everything after that ends the run as `failed`. A run the platform
-was executing when it restarted is `interrupted` and is not resumed, and
-`run.thread_id` names the thread the run is kept in once it has something in
-it. The start is not retried: a start whose answer was lost may have started a
-run, so list the computer's runs before sending it again. The one exception is
-the refusal during a platform update (`reason == "draining"`, above), which says
-nothing started; a client with `retries` sends that start again itself.
+changing workspace, `InsufficientCreditsError` for a funded run whose prompt the
+credits cannot cover. Everything after that ends the run as `failed`, including
+credits that cover the prompt but not the conversation history (`messages` or
+`thread_id`): `run.error` then has `status` 402 and `top_up_url`, and nothing
+was spent. A run the platform was executing when it restarted is `interrupted`
+and is not resumed, and `run.thread_id` names the thread the run is kept in once
+it has something in it. The start is not retried: a start whose answer was lost
+may have started a run, so list the computer's runs before sending it again. The
+one exception is the refusal during a platform update (`reason == "draining"`,
+above), which says nothing started; a client with `retries` sends that start
+again itself.
+
+The screenshot each step returns is kept with the run for up to seven days, so
+the run can be replayed step by step on the computer's Activities tab in the
+dashboard; no method here returns them. Storage limits apply: older screenshots
+can be removed sooner, and a new one may not be kept. They show whatever was on
+the screen, so treat them as being as sensitive as the desktop. They are deleted
+with the run and with its computer. This applies to every background run,
+scheduled ones included, and there is no option to turn it off.
 
 #### Runs on a schedule
 
@@ -2307,9 +2329,20 @@ the request JSON. `max_steps` bounds desktop actions, not tokens or spending.
 Only the last user message supplies the task; system messages are concatenated.
 The user and assistant messages before it are the conversation so far, given to
 the model as turns it is told are done: each is clipped to 32,000 characters, and
-the newest 64,000 characters are used. This is a computer-agent
-compatibility endpoint, with no general promise of developer messages, image
-inputs, tool-call conversations, the Responses API or other OpenAI features.
+the newest 64,000 characters are used. They are not read when the request names
+a `thread_id`, whose own turns are the conversation instead. This is a
+computer-agent compatibility endpoint, with no general promise of developer
+messages, image inputs, tool-call conversations, the Responses API or other
+OpenAI features.
+
+Runs here are kept in [threads](#threads-carrying-on-a-conversation) as the
+native route's are: unless you send `store: false`, a run that acted on the
+desktop, or finished with an answer, is kept on that computer with its prompt.
+`agent.thread_id` in the response names the thread (on the last chunk when
+streaming, and `error.agent.thread_id` on a failed run); it is absent when
+nothing was kept. Add `"thread_id": "thr_..."` to `extra_body` to continue that
+conversation, or `"store": False` to keep nothing. The two cannot be sent
+together.
 
 `max_retries=0` prevents the OpenAI client from automatically replaying a
 desktop task after a refusal or interrupted connection. A failed, aborted or
@@ -2326,8 +2359,9 @@ Omitting `stream`, or setting `stream=False` as above, returns one JSON
 completion. Explicit `stream=True` returns OpenAI-style SSE chunks with
 keepalive comments and a final `[DONE]`, rather than the native SDK's named
 events. The stream does not include the JSON response's full `agent`/usage
-extension. Consume errors from the stream and close it on early exit; errors
-can arrive after HTTP 200, and `[DONE]` does not prove task completion.
+extension, only `agent.computer_id` and `agent.thread_id` on the last chunk when
+the run was kept. Consume errors from the stream and close it on early exit;
+errors can arrive after HTTP 200, and `[DONE]` does not prove task completion.
 
 Early validation or authorization failures can have a string `error`; failed
 runs can have a nested OpenAI-style `error` object. A 401 can concern either
@@ -3247,8 +3281,16 @@ c.wait_for("window.opened", timeout=30)
 
 A nomination is refused before any of that: a path this host cannot honour is a
 `400` on the upgrade, and a computer already watching all 32 trees it can watch
-at once across every stream open on it is a `409`. Neither is retried — they are
+at once across every stream open on it is a `409`. Neither is retried: they are
 decisions rather than weather.
+
+A computer holds at most 8 event streams at once, and an account 128 across its
+computers that share a server. Each `events()` iteration or `wait_for()` call
+holds one while it runs. A stream past either limit is refused with a `409`,
+which raises `MandalaError` naming the limit and is not retried, including when
+it happens on a reconnect. No open stream is closed to make room, so it works
+again only once another one closes. To wait for many things on one computer,
+pass several types to one `wait_for()` or read one `events()` stream.
 
 `events_url` is absent on Windows and macOS computers and on a watch-only
 connect surface, and the credential in it is rotated by a restart — which is why every reconnect
@@ -3805,6 +3847,21 @@ c.start().wait_for_guest()
 `c.clone()` is the other clone — the computer's disk as it is now, which needs
 the source stopped — and comes back `building` the same way.
 
+**A clone does not take its source's settings.** Either kind, a memory fork
+included, has no idle-suspend override (a never-suspend `0` is not carried
+over), no snapshot schedule, no end time, no browser proxy and no egress proxy.
+It has no secrets bound either, unless a memory snapshot was cloned with
+`inherit_secrets=True`. Set the ones you need again on the copy:
+
+```python
+copy = c.clone("experiment")
+copy.wait_until_built()
+copy.set_idle_suspend(0)
+copy.set_schedule(enabled=True, hour=4, tz="America/Chicago")  # not on macOS
+copy.set_browser_proxy({"server": "socks5://127.0.0.1:1080"})
+copy.start()
+```
+
 If the copy fails the computer stays, so you can see it and reclaim the space it
 took. It never becomes usable — delete it and clone again.
 
@@ -3837,9 +3894,11 @@ if copy.operation_id:
 
 `wait` returns on `succeeded` and raises `OperationFailedError` on `failed`,
 with the platform's `code` (`start_failed`, `build_failed`, `computer_gone`,
-`move_failed`, `resize_not_applied`, `lost`, and more may be added) and its
-sentence as `detail`. `resize_not_applied` is a move that landed at the old
-size: the computer has moved, and a plain `resize` finishes the job.
+`move_failed`, `resize_not_applied`, `restore_failed`, `lost`, and more may be
+added) and its sentence as `detail`. `restore_failed` is a snapshot restore that
+was accepted before it ended and then did not finish. `resize_not_applied` is a
+move that landed at the old size: the computer has moved, and a plain `resize`
+finishes the job.
 
 **`succeeded` is not a booted desktop.** It means the platform finished its step
 — a started guest, a copied disk, a landed move. Most operations are already
@@ -4162,6 +4221,18 @@ What survives is the newest automatic snapshot in each of the last `daily` days
 contain a capture, not periods on the calendar, so a computer switched off for a
 month still has the history it had. Boundaries are cut in UTC whatever timezone
 the schedule runs in. A zero turns that tier off.
+
+**Moving to a smaller paid plan deletes snapshots.** The smaller window applies
+at once: within about an hour the automatic snapshots outside it are deleted and
+cannot be recovered. Take one by hand of anything you need before you switch.
+
+An account on no plan, or on a trial, reads all three as zero; pay as you go
+keeps 7 daily. When a subscription lapses, the snapshots it already has are not
+deleted at once: a plan that kept more than 7 daily goes on applying its window
+for at least 30 more days, and the account's owners are emailed the date it ends.
+After that the last 7 daily ones are kept, or what a smaller plan bought in the
+meantime keeps. That is a grace period, not a guarantee, and `retention()` does
+not report it.
 
 The window belongs to the account and is applied per computer: two computers on
 `7/4/12` keep up to twenty-three snapshots each, not twenty-three between them.
@@ -4811,7 +4882,11 @@ grants and top-ups settle first — and it is zero while `frozen` is `True` (no
 plan, or a suspended account; the credits are kept but still expire). Moving to a
 smaller plan, or a plan ending after an upgrade in the same period, can add a
 `clawback` entry and leave debt. Monthly plan grants expire at the end of the
-billing period; top-ups 12 months after purchase.
+billing period; top-ups 12 months after purchase. After a renewal, the new
+period's grant is issued once its invoice is paid, usually about an hour later,
+and not while the payment is declined: until then `credits.grant.granted_micros`
+is 0 and only other credit, such as a top-up, funds a run. An invoice paid after
+its period has ended issues nothing.
 
 The journal comes a page at a time. Pass a page's `next_before` as `before=` for
 the next, older one, until it is `None`; `limit=` is 1 to 100 entries a page

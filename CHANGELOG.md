@@ -137,6 +137,60 @@ This is the summary you read to decide whether to upgrade.
   every call that costs 25 units (the audit log, and writes to public URLs, API
   keys, agent schedules, snapshot schedules and webhooks), and `account.read()`
   at 10. They named only `usage.read()` and `credits.read()` at 25.
+- `mandala-py scp --upload-id` with a file of 64 MiB or less to a Windows
+  computer says that resumable uploads are for Linux computers only
+  (`invalid_arguments`). It used to say that the file exceeds 64 MiB
+  (`too_large`).
+- The README and `InsufficientCreditsError` no longer say a funded agent run
+  needs $0.02 or that each model call reserves a flat $0.25. The first call
+  needs about $0.03 on `claude-sonnet-5-5` or $0.06 on `claude-opus-5-5` with a
+  short prompt, more with a long one. Each call reserves its estimated input and
+  longest answer, at least $0.25, or what is left of the credit or
+  `max_cost_usd` when less.
+- The docstrings and README describe `max_cost_usd` as the budget each model
+  call of a funded run is sized to, and say that `max_cost` and
+  `credits_exhausted` also end a run whose last answer was cut short, so `text`
+  may be incomplete. A prompt or history that does not fit under the cap ends
+  with `max_cost` and no steps.
+- The help of `mandala-py agent schedules create` and `update` no longer calls
+  `--max-cost-usd` the most a run may spend. It is the run's budget: no model
+  call that does not fit in what is left is started, but the last one is charged
+  in full and can go over it.
+- Documentation: the credit check before a funded agent run counts the prompt
+  only. When the credits do not cover the conversation history, `agent_stream()`
+  yields `AgentFailed` (402, `top_up_url`) and a background run ends `failed`
+  with `error.top_up_url`, rather than raising `InsufficientCreditsError`.
+- The documentation of `AgentStep.error` no longer says that the run always
+  continues after it: on an OpenAI run a failed input batch or `bash` call ends
+  the run as a failure.
+- The README and the docstrings for background agent runs say that each step's
+  screenshot is kept with the run for up to seven days, for replay in the
+  dashboard, and is deleted with the run and with its computer.
+- The `events()` and `wait_for()` docs state the limits of 8 event streams per
+  computer and 128 per account on one server, and that a stream past either
+  raises `MandalaError` and is not retried.
+- The README section on pointing an OpenAI client at `chat/completions` says
+  that those runs are kept in threads by default (`agent.thread_id`), how to
+  continue one with `thread_id`, and how to keep nothing with `store: false`.
+- Documentation for the retained quotas: a capture or publish that just failed
+  is charged but not listed, and is usually cleaned up within seconds, so a
+  quota refusal right after one clears by itself.
+- Documentation for `snapshots.retention()`: moving to a smaller paid plan
+  deletes the automatic snapshots outside its window within about an hour, and
+  what is kept after a subscription lapses.
+- `Computer.clone()` and `snapshots.clone()` (sync and async) and the README say
+  what a clone does not take from its source: the idle-suspend override, the
+  snapshot schedule, the end time, the browser proxy and the egress proxy are
+  unset on it, and it has no secrets bound unless a memory snapshot was cloned
+  with `inherit_secrets=True`.
+- The docstring of `Computer.secrets_error` says that restoring a memory
+  snapshot also clears it, not only the next delivering start.
+- Documentation for `credits.read()`: after a plan renews,
+  `grant.granted_micros` is 0 until the renewal invoice is paid, usually about
+  an hour, and for as long as the payment is declined.
+- The documented codes of a failed operation (`OperationError.code` and the
+  README) include `restore_failed`: a snapshot restore that was accepted and
+  then did not finish.
 
 ## [0.37.0] - 2026-12-23
 

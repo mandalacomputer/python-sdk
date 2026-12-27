@@ -148,6 +148,24 @@ def test_a_large_upload_to_a_windows_guest_is_refused_before_sending(tmp_path: P
     assert not chunks.called
 
 
+@respx.mock
+def test_upload_id_for_a_small_file_to_a_windows_guest_does_not_call_it_too_big(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The flag is what cannot work there, whatever the file's size."""
+    respx.get(f"{BASE}/computers").mock(return_value=httpx.Response(200, json=WINDOWS))
+    single = respx.put(f"{BASE}/computers/vm-1/files")
+    chunks = respx.put(UPLOADS)
+    argv = ["scp", "--json", "--upload-id", ID, str(source(tmp_path, b"0123"))]
+    assert _cli.main([*argv, "dev:C:\\\\Users\\\\me\\\\small.bin"]) == 1
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert error["code"] == "invalid_arguments"
+    assert "--upload-id" in error["message"]
+    assert "exceeds" not in error["message"]
+    assert not single.called
+    assert not chunks.called
+
+
 @pytest.mark.parametrize(
     ("argv", "message"),
     [

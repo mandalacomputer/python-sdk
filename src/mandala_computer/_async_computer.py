@@ -463,6 +463,16 @@ class AsyncComputer(ComputerFields):
         does: copying a disk runs for minutes, so the clone comes back
         ``"building"`` and fills in behind you. Follow with
         :meth:`wait_until_built` before starting it.
+
+        The copy keeps the source's size, ends its build stopped, and has no
+        secrets bound. It does not take the source's other settings either: the
+        idle-suspend override (a never-suspend ``0`` included), the snapshot
+        schedule, the end time, the browser proxy and the egress proxy are all
+        unset on it. Set the ones you need again on the copy, with
+        :meth:`set_idle_suspend`, :meth:`set_schedule`, :meth:`set_end_time`,
+        :meth:`set_browser_proxy` and :meth:`set_egress_proxy`. Until you set a
+        schedule, no automatic snapshots are taken of it (a macOS computer
+        cannot have one: use :meth:`snapshot`).
         """
         path = _api.computer_action(self.id, "clone")
         key = _api.idempotency_headers(idempotency_key)[_api.IDEMPOTENCY_KEY_HEADER]
@@ -2555,16 +2565,21 @@ class AsyncComputer(ComputerFields):
         first, with how full the computer's and the account's retained quotas
         are. The way to find result ids to delete with :meth:`delete_result`
         once a full quota refuses a capture (a ``409``
-        ``result_quota_exhausted``, which clears only when objects expire or
-        are deleted).
+        ``result_quota_exhausted``, which clears when objects expire or are
+        deleted or, just after a failed capture or publish, by itself within a
+        few seconds).
 
         Complete in one answer; no guest calls. A workspace-scoped credential
         sees only results recorded in its workspace. An account-wide one also
         sees results recorded before the computer moved workspace, each with
         the workspace it was recorded in: nobody may read those, and only an
-        account owner may delete them. Captures in progress and deleted
-        results awaiting cleanup are not listed but are charged in
-        :attr:`~mandala_computer.RetainedResultListing.usage`. A host outage is
+        account owner may delete them. Captures in progress, captures and
+        publishes that just failed, and deleted or expired objects awaiting
+        cleanup are not listed but are charged in
+        :attr:`~mandala_computer.RetainedResultListing.usage`. Cleanup usually
+        takes seconds after a delete or a failure and about a minute after
+        expiry, so when ``usage`` still counts one of those, wait a few seconds
+        and send the capture again rather than deleting more. A host outage is
         an :class:`~mandala_computer.UnavailableError`, never an empty list.
         """
         data = await self._t.bounded_json_object(
@@ -2578,9 +2593,10 @@ class AsyncComputer(ComputerFields):
         to find artifact ids to delete with :meth:`delete_artifact` once a full
         quota refuses a publication.
 
-        Scoped and complete as :meth:`results` is; in-progress and deleted
-        artifacts are charged in
-        :attr:`~mandala_computer.ArtifactListing.usage` but not listed.
+        Scoped and complete as :meth:`results` is; artifacts in progress, just
+        failed, or deleted or expired and awaiting cleanup are charged in
+        :attr:`~mandala_computer.ArtifactListing.usage` but not listed, and
+        usually clear as described there.
         """
         data = await self._t.bounded_json_object(
             "GET", _api.artifacts(self.id), max_bytes=_api.RETAINED_LISTING_MAX_BYTES
@@ -3594,16 +3610,27 @@ class AsyncComputer(ComputerFields):
         AI credits. Every step then reports the run's
         :attr:`~mandala_computer.AgentStep.cost_usd` so far, and the result its
         total. ``max_cost_usd`` (0.25 to 20 dollars; the platform's default is
-        2) stops the run from starting another model call once the next one
-        could exceed it; the call already made is charged in full, so a run can
-        end a little over it, with ``stop`` ``"max_cost"``. Credits running out
-        part way ends a run with ``stop`` ``"credits_exhausted"``. A run the
-        credits cannot start is refused with
+        2) is the run's budget: each model call is sized to what is left of it,
+        and a call that does not fit is not sent. The run then ends with
+        ``stop`` ``"max_cost"``, before the first step when the prompt or
+        history alone does not fit. A completed call is charged in full, so a
+        run can still end over the budget, for example when a fallback model is
+        billed too. Credits that run out part way, or do not cover the next call
+        or a full answer, end a run with ``stop`` ``"credits_exhausted"``. With
+        either stop the last answer may be cut short.
+
+        A run whose prompt the credits cannot cover is refused with
         :class:`~mandala_computer.InsufficientCreditsError`, whose
-        :attr:`~mandala_computer.InsufficientCreditsError.top_up_url` says where to
-        add more; an account that cannot run funded at all (no plan, an
-        unsupported billing country, or funded runs not enabled) gets a 400 or
-        a 403 saying to send a key. A custom ``system`` prompt, another model or
+        :attr:`~mandala_computer.InsufficientCreditsError.top_up_url` says where
+        to add more. That check counts the prompt only: when the credits do not
+        cover the conversation history (``messages`` or ``thread_id``) as well,
+        the stream opens and the refusal is yielded as an
+        :class:`~mandala_computer.AgentFailed` with ``status`` 402 and
+        ``top_up_url``, with nothing spent. A history that does not fit under
+        ``max_cost_usd`` ends the run with ``stop`` ``"max_cost"`` instead. An
+        account that cannot run funded at all (no plan, an unsupported billing
+        country, or funded runs not enabled) gets a 400 or a 403 saying to send
+        a key. A custom ``system`` prompt, another model or
         ``provider="openai"`` need your own key.
 
         ``provider`` is ``"anthropic"`` or ``"openai"``, inferred from
@@ -3965,16 +3992,25 @@ class AsyncComputer(ComputerFields):
         unknown computer or thread, :class:`~mandala_computer.ConflictError` for
         a computer that is not running, is already driven or is changing
         workspace (the last two with ``reason`` ``"contention"``), and
-        :class:`~mandala_computer.InsufficientCreditsError` for a funded run the
-        credits cannot start. Everything after that, the model API's errors
-        included, ends the run as ``failed`` with its
-        :attr:`~mandala_computer.AgentRun.error`.
+        :class:`~mandala_computer.InsufficientCreditsError` for a funded run
+        whose prompt the credits cannot cover. Everything after that, the model
+        API's errors included, ends the run as ``failed`` with its
+        :attr:`~mandala_computer.AgentRun.error`. That includes credits that
+        cover the prompt but not the conversation history (``messages`` or
+        ``thread_id``): the run starts, then ends ``failed`` with
+        ``error.status`` 402 and ``error.top_up_url``, and nothing is spent.
 
         A background run is always kept in a thread, so there is no ``store``:
         :attr:`~mandala_computer.AgentRun.thread_id` names the thread once it
         has something in it. ``model_key`` is held in memory for the run's life
         and never stored. The run uses the API key that started it, and deleting
         that key stops it at its next step.
+
+        The screenshot each step returns is kept with the run for up to seven
+        days (less when storage limits are reached), so the run can be replayed
+        on the computer's Activities tab in the dashboard. It shows whatever was
+        on the screen, so treat it as being as sensitive as the desktop. It is
+        deleted with the run and with its computer.
 
         Not retried: a start whose answer was lost may have started a run, so
         list this computer's runs (``client.agent_runs.list(computer_id=...)``)
@@ -4096,8 +4132,15 @@ class AsyncComputer(ComputerFields):
         the API that does NOT resume one for you — and on a stopped one. A
         nomination is refused with a ``400`` for a path this host cannot honour,
         and with a ``409`` where the computer is already watching all the trees
-        it can watch at once across every stream open on it. None of the three
-        is retried: they are decisions rather than weather.
+        it can watch at once across every stream open on it. At most 8 event
+        streams can be open on one computer at once, and one account can hold at
+        most 128 across its computers that share a server; each ``events()``
+        iteration or ``wait_for()`` call holds one while it runs. A stream past
+        either limit is refused with a ``409`` too, and no open stream is closed
+        to make room: close another one, or share one stream between the waits.
+        None of these is retried, on the first connection or on a reconnect:
+        each raises :class:`~mandala_computer.MandalaError` with the reason,
+        because they are decisions rather than weather.
 
         Not a coroutine, because it makes no request: the socket is opened by
         the first step of the iteration, which is where an ``await`` belongs.
@@ -4148,7 +4191,7 @@ class AsyncComputer(ComputerFields):
         this survives a socket that drops while it waits, and the socket is
         closed on the way out however this returns.
 
-        Three things it refuses rather than waiting out:
+        Four things it refuses rather than waiting out:
 
         * an event type THIS computer cannot emit. The opening frame lists what
           it can — a Windows guest, or an image built without the X bindings the
@@ -4158,6 +4201,10 @@ class AsyncComputer(ComputerFields):
           ``capabilities`` frame revises the list under an open socket.
         * a computer that is suspended or stopped, which is the ``409`` on the
           upgrade rather than anything about the wait.
+        * a stream past the limit of 8 open on one computer, or 128 for one
+          account across computers that share a server. Each ``wait_for()`` call
+          holds one, so to wait for many things at once on one computer, pass
+          several types or read one :meth:`events` stream.
         * ``file.changed`` with no ``watch=``. A computer advertises that type
           whenever it COULD report one, which is decided before anybody has said
           which directory they care about — so the vocabulary says yes to a

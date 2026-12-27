@@ -8,11 +8,11 @@ It runs on **your** Anthropic or OpenAI key, which the platform never stores:
 pass it as ``model_key`` and it travels on that one request as ``X-Model-Key``.
 Leave ``model_key`` out and an eligible account's run is FUNDED instead: it
 spends the account's Mandala AI credits, every step reports what the run has
-cost so far, and ``max_cost_usd`` caps what it may start spending. A step is
-one ACTION on the desktop rather than one exchange with the model — several can
-come out of a single reply, a paused turn costs tokens and no step, and a
-``bash`` call takes no screenshot — so ``max_steps`` bounds the loop and bounds
-what it costs only loosely.
+cost so far, and ``max_cost_usd`` is its budget, which each model call is sized
+to. A step is one ACTION on the desktop rather than one exchange with the model
+— several can come out of a single reply, a paused turn costs tokens and no
+step, and a ``bash`` call takes no screenshot — so ``max_steps`` bounds the loop
+and bounds what it costs only loosely.
 
 Everything here is built by :func:`to_agent_event` out of whatever a frame
 carried, and never by asserting a shape. A frame this SDK does not model is
@@ -142,8 +142,11 @@ class AgentStep:
     action: str = ""
     #: What the platform did with it, in one line.
     detail: str = ""
-    #: Set when the action was refused. The loop continues and the model adapts,
-    #: so this is a step that did not work rather than a run that failed.
+    #: Set when the action failed or was refused. On an Anthropic run the model
+    #: is told and the loop goes on, so this is a step that did not work rather
+    #: than a run that failed. On an OpenAI run a failed input batch or ``bash``
+    #: call ends the run as a failure, after the actions the desktop
+    #: acknowledged; the input is not replayed.
     error: str = ""
     raw: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)
     #: What the funded run has been charged so far, in USD, cumulative — NOT
@@ -225,8 +228,10 @@ class AgentResult:
     #: - ``rate_limited`` — the account's API rate budget ran out mid-run.
     #: - ``refusal`` — the model declined.
     #: - ``pause_turn`` — the model kept pausing its turn.
-    #: - ``credits_exhausted`` — a funded run's AI credits became unavailable.
-    #: - ``max_cost`` — a funded run's next model call could pass ``max_cost_usd``.
+    #: - ``credits_exhausted`` — a funded run's AI credits were unavailable, or did
+    #:   not cover the next model call or a full answer (``text`` may be cut short).
+    #: - ``max_cost`` — the same, for what is left under ``max_cost_usd``. A prompt
+    #:   or history that does not fit under it ends the run before the first step.
     #: - ``incomplete`` — OpenAI left its response unfinished.
     #: - ``safety_check`` — OpenAI wants an action approved before it goes on.
     #:
@@ -235,7 +240,9 @@ class AgentResult:
     #: and none is raised as one: the steps already taken are real, and what
     #: they did to the desktop stands.
     stop: str = ""
-    #: The model's closing text — its answer, or why it could not get there.
+    #: The model's closing text — its answer, or why it could not get there. It
+    #: may be cut short when ``stop`` is ``max_cost``, ``credits_exhausted`` or
+    #: ``max_tokens``.
     text: str = ""
     usage: AgentUsage = field(default_factory=AgentUsage)
     raw: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)
@@ -248,9 +255,9 @@ class AgentResult:
     steps_taken: tuple[AgentStep, ...] = field(default=(), kw_only=True)
     #: What a funded run was charged in all, in USD, already including the
     #: platform's markup. ``None`` on a run with your own ``model_key``, which
-    #: spends no Mandala AI credits. It can exceed the ``max_cost_usd`` you
-    #: set: the cap stops the run from STARTING another model call, and the
-    #: last one is charged in full.
+    #: spends no Mandala AI credits. Each model call is sized to what is left of
+    #: ``max_cost_usd``, but a completed call is charged in full, so this can
+    #: still exceed it, for example when a fallback model is billed too.
     cost_usd: float | None = field(default=None, kw_only=True)
     #: The thread this run's exchange was kept in: pass it as ``thread_id=`` on
     #: the next run on this computer to continue the conversation, or read it

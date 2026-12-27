@@ -43,6 +43,18 @@ ON = {"enabled": True, "active_tokens": 2, "token_url": TOKEN_URL}
 OFF_CHANGE = {"enabled": False, "active_tokens": 0, "token_url": TOKEN_URL, "revoked": 2}
 
 
+@pytest.mark.parametrize("verb", ["create", "update"])
+def test_the_help_calls_the_cost_flag_a_budget(
+    verb: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exit_:
+        _cli.main(["agent", "schedules", verb, "--help"])
+    assert exit_.value.code == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert "the last model call can go over it" in out
+    assert "the most each run may spend" not in out
+
+
 @pytest.fixture(autouse=True)
 def env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MANDALA_API_KEY", "com_test")

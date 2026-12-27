@@ -1882,11 +1882,24 @@ class Retention:
     toward the following ISO week.
 
     A zero turns that tier off. All three zero is what an account on no plan, or
-    on a trial, reads; pay as you go has no subscription and still keeps 7 daily.
+    on a trial, reads; pay as you go has no subscription and still keeps 7
+    daily.
+
+    Moving to a smaller paid plan applies its window at once: within about an
+    hour the automatic snapshots outside it are deleted, and they cannot be
+    recovered. Take a snapshot by hand of anything you need before you switch.
+
+    A subscription that lapses is different. This reads all zeros straight away
+    (7 daily on pay as you go), but the snapshots you have do not go with it: a
+    plan that kept more than 7 daily goes on applying its window, still rolling,
+    for at least 30 more days, and the account's owners are emailed the date it
+    ends. After that the last 7 daily automatic snapshots are kept, or what a
+    smaller plan bought in the meantime keeps, and the rest are deleted. That is
+    a grace period and not a guarantee, and it cannot be read here.
 
     Only snapshots with :attr:`Snapshot.auto` are ever touched. One you took by
-    hand is yours until you delete it, whatever this says — which is also how
-    you keep something past the window. Retention is not the only way one can go:
+    hand is never aged out by this window, which is also how you keep something
+    past it. Retention is not the only way one can go:
     a pay-as-you-go account whose balance has been used up for 30 days may, after
     a warning, have its computers and all their snapshots deleted, these
     included.
@@ -3557,15 +3570,16 @@ class ExecResult:
     #: :attr:`result_id` is.
     retained_output: str | None = field(default=None, kw_only=True, compare=False)
     #: Beside :attr:`retained_output`, when a limit is why no retained result
-    #: was published: ``"computer_quota"`` or ``"account_quota"`` (that
-    #: retained quota is full, and it clears only when objects expire or are
-    #: deleted: list them with :meth:`~mandala_computer.Computer.results` and
-    #: :meth:`~mandala_computer.Computer.artifacts`) or ``"capacity"`` (shared
-    #: store capacity was full: it frees as anyone's objects expire, but it is
-    #: shared fairly, so an account holding more than an equal share is refused
-    #: first, and for that account deleting its own objects is what helps).
-    #: ``None`` for any other reason, and whenever
-    #: :attr:`retained_output` is. An open set. Keyword-only and out of
+    #: was published: ``"computer_quota"`` or ``"account_quota"`` (that retained
+    #: quota is full, and it clears when objects expire or are deleted: list
+    #: them with :meth:`~mandala_computer.Computer.results` and
+    #: :meth:`~mandala_computer.Computer.artifacts`; just after a failed capture
+    #: or publish, which no listing shows, it clears by itself within a few
+    #: seconds) or ``"capacity"`` (shared store capacity was full: it frees as
+    #: anyone's objects expire, but it is shared fairly, so an account holding
+    #: more than an equal share is refused first, and for that account deleting
+    #: its own objects is what helps). ``None`` for any other reason, and
+    #: whenever :attr:`retained_output` is. An open set. Keyword-only and out of
     #: equality, as :attr:`retained_output` is.
     retained_output_reason: str | None = field(default=None, kw_only=True, compare=False)
 
@@ -6156,7 +6170,9 @@ class CreditGrant:
     #: What was issued this period, upgrade differences included, less what a
     #: downgrade took back: unspent allowance, and allowance already spent above
     #: the share for the time on each plan, which is charged as a ``clawback``
-    #: entry and may create debt.
+    #: entry and may create debt. ``0`` from a renewal until that period's
+    #: invoice is paid, usually about an hour, and for as long as the payment is
+    #: declined. An invoice paid after its period has ended issues nothing.
     granted_micros: int
     #: Issued minus remaining: spending, debt settlement and removed credits —
     #: not model usage alone.
@@ -6357,8 +6373,9 @@ class OperationError:
     """Why an operation failed."""
 
     #: The part to act on: ``start_failed``, ``build_failed``,
-    #: ``computer_gone``, ``move_failed``, ``resize_not_applied``, ``lost``, and
-    #: more may be added.
+    #: ``computer_gone``, ``move_failed``, ``resize_not_applied``,
+    #: ``restore_failed`` (a restore that was accepted before it ended and then
+    #: did not finish), ``lost``, and more may be added.
     code: str
     #: A sentence about it, for a person.
     message: str
