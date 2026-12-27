@@ -9,6 +9,81 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+### Fixed
+
+- `suspend_not_started(err)` is `True` for the 507 `insufficient_storage` a
+  macOS computer answers when it lacks the disk space to suspend: that answer
+  now carries `suspend_outcome: "not_started"`. The docs also say that this 507
+  and a macOS 503 `suspend_failed` need a new idempotency key to try again: the
+  same one answers 409 `idempotency_outcome_unknown`.
+- `Computer.suspend()` (sync and async) widens finite read/write timeouts to at
+  least 1880 seconds. The platform answers only once the computer's memory is
+  saved, which can take minutes; the default 60 seconds could raise
+  `RequestTimeoutError` for a suspend that then succeeded. Larger or disabled
+  timeouts, and connect/pool limits, are unchanged.
+- On a macOS computer `wait_until_running()`, `wait_for_guest()` and `launch()`
+  (sync and async) wait up to 300 seconds by default, because a Mac can take
+  about five minutes to boot. They used to give up after 120 or 180 seconds
+  while the boot was still going. Other computers keep the same defaults, and a
+  `timeout` you pass is used as it is.
+- `MandalaComputerToolset` and `AsyncMandalaComputerToolset` on a macOS
+  computer: the README and docstring now say that `zoom` always fails there
+  (withhold it with `configs`), that `hold_key` is at most 10 seconds and that
+  `type` is ASCII only; a longer `hold_key` is refused with the 10-second limit
+  instead of the 30-second one.
+- `mandala-py terminal` no longer says that only Linux computers have terminals:
+  a macOS computer has one, and a Windows computer does not.
+- The `suspend()` docstrings (sync and async) and the README say that a macOS
+  computer with secrets bound cannot be suspended (`ConflictError`, `code`
+  `secrets_bound`, `reason` `unsupported`), and that a stop and a start does not
+  change that while a secret is bound. They used to give a stop and a start as
+  the remedy.
+- Documentation for `screenshot()` and `screenshot_info()`: a suspended macOS
+  computer has no saved picture, so every screenshot of one raises
+  `ConflictError` with `reason` `"unavailable"`; start it first.
+- Documentation for `rename()`, `resize()`, `set_idle_suspend()`,
+  `set_end_time()`, `set_browser_proxy()` and `set_egress_proxy()`: a macOS
+  computer refuses all of them with a `ConflictError` whose `reason` is
+  `unsupported_on_macos`.
+- Documentation for `clipboard()`, `set_clipboard()` and `paste()` (sync and
+  async), `VncConnect` and the README: none of the three works on a macOS
+  computer, which refuses them with `reason` `unsupported_on_macos`, and
+  `type()` takes ASCII only there. The README said the clipboard works on every
+  computer.
+- Documentation for `click()`, `right_click()` and `middle_click()` (sync and
+  async): a macOS computer ignores `count` and clicks once; use `double_click()`
+  or `triple_click()` for a left multi-click there.
+- `hold_key()` documents its limits: 30 seconds, or 10 on a macOS computer.
+- Documentation: on a macOS computer `type()` returns `"vnc"`, and every
+  completed action of an `input_batch()` reports that mechanism, not only a
+  `type`. A `wait` there also sets `waited_ms`.
+- Documentation for `input_batch()` (sync and async) on macOS computers: a
+  `screenshot` action stops the batch there; `wait_for` checks, `back` and
+  `forward` buttons, non-ASCII text and fractional coordinates refuse it; and
+  coordinates outside the screen fail when that action runs.
+- Documentation for macOS computers: an account's Mac holds at most two
+  computers, stopped and suspended ones included. A create or clone past that is
+  a 503 with `code` `host_full`, which clears when one is deleted, not when one
+  stops.
+- Documentation for `create()` and `start_error` (sync and async): a macOS
+  create without secrets never sets `start_error`, and a Mac boot that fails
+  after the create answered is not reported there. Read `status` instead.
+- The `start()` documentation (sync and async) now says that `resume_only=True`
+  on a suspended macOS computer waits until it is running, and raises
+  `ConflictError` if it does not come up.
+- Documentation for macOS computers: file transfer, `list_directory()`,
+  `mandala-py scp` and the snapshot schedule methods are refused there with a
+  `ConflictError` whose `reason` is `unsupported_on_macos`, and the README lists
+  every feature a macOS computer refuses.
+- The `ConflictError` docstring and the README name all three 409s with no
+  `reason` that can end without a change from you: `TRIAL_CREATE_PENDING`,
+  `store_not_encrypted`, and a macOS create refused because the Mac assigned to
+  the account is out of service. They named only the first. `is_transient()` is
+  unchanged and answers `False` for all three.
+- Documentation for `wait_until_built()`: it waits for any computer that reads
+  `building`, which includes a macOS computer that is booting. It was said to
+  return at once for anything but a clone.
+
 ## [0.37.0] - 2026-12-23
 
 ### Fixed

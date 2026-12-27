@@ -103,6 +103,7 @@ from ._computer import (
     _poll_delay,
     _ride_out,
     check_wait_args,
+    ready_timeout,
 )
 from ._exceptions import _is_transient_for_poll
 from ._resources import (
@@ -413,6 +414,16 @@ class AsyncComputers:
         exists and consumes resources either way, so it comes back rather than being
         thrown away with the exception — check ``start_error`` if it matters,
         and :meth:`AsyncComputer.start` may work on a second attempt.
+
+        On a macOS computer, read :attr:`AsyncComputer.status` instead. The
+        answer comes once the boot has begun, with status ``building``;
+        ``stopped`` on it means the start was refused, and ``stopped`` after
+        ``building`` means the boot failed. ``start_error`` reports neither on
+        a create without secrets, where it is never set. With secrets it is set
+        only when the start itself was refused or could not be confirmed, never
+        for a boot that fails later. When the answer reads ``building``,
+        ``await wait_until_running()`` waits for the boot, up to 300 seconds,
+        and raises if it fails.
         """
         body = _api.create_body(
             name=name,
@@ -480,7 +491,7 @@ class AsyncComputers:
         workspace_id: str | None = None,
         ends_at: datetime | str | None = None,
         ends_in_hours: float | None = None,
-        timeout: float = 180.0,
+        timeout: float | None = None,
         poll: float = 3.0,
         idempotency_key: str | None = None,
     ) -> AsyncComputer:
@@ -511,7 +522,8 @@ class AsyncComputers:
         elapsed start work consumes it too. Create and start retain their usual
         transport deadlines: this is not a total wall-clock limit on launch.
         A macOS computer's create answers once its boot has started, and the
-        boot can take about five minutes: pass ``timeout=300``.
+        boot can take about five minutes, so ``timeout`` defaults to 300 seconds
+        there and to 180 on any other computer.
         ``poll`` is the delay in seconds between polls in every stage, and the
         ceiling for the secrets, browser proxy, egress proxy and desktop stages,
         which poll 0.25s after their first read and double from there (the
@@ -564,7 +576,9 @@ class AsyncComputers:
         it again. With ``start=False``, ``building`` can be the disk still being
         copied, so launch does start it.
         """
-        check_wait_args(timeout, poll)
+        # Before anything is created. Which default applies is known only once the
+        # create has answered, because that answer says which OS this is.
+        check_wait_args(180.0 if timeout is None else timeout, poll)
         body = _api.create_body(
             name=name,
             template=template,
@@ -598,12 +612,13 @@ class AsyncComputers:
         if refusal is not None:
             raise refusal
         computer_id = computer.id
-        deadline = time.monotonic() + timeout
+        budget = ready_timeout(timeout, computer.os, 180.0)
+        deadline = time.monotonic() + budget
 
         def remaining() -> float:
             left = deadline - time.monotonic()
             if left <= 0:
-                raise TimeoutError(f"readiness budget of {timeout:g}s expired")
+                raise TimeoutError(f"readiness budget of {budget:g}s expired")
             return left
 
         try:

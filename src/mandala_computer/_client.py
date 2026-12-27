@@ -57,13 +57,17 @@ DEFAULT_BASE_URL = "https://app.mandala.computer/api/v1"
 
 #: How long the transport waits, when nothing asks for longer.
 #:
-#: Enough for every route that answers at the speed of the control plane. The
-#: two that do not — a foreground ``exec`` and the file transfers — say so per
-#: request; see :meth:`_BaseTransport._budget`.
+#: Enough for every route that answers at the speed of the control plane. Those
+#: that do not (a foreground ``exec``, the file transfers, a stop and a suspend,
+#: for example) say so per request; see :meth:`_BaseTransport._budget`.
 DEFAULT_TIMEOUT = 60.0
 
 # The platform stop route allows 83s; leave transport slack for its answer.
 STOP_TIMEOUT = 95.0
+
+# A suspend answers only once the computer's memory is on disk. The platform
+# allows it about 31 minutes; leave transport slack for its answer.
+SUSPEND_TIMEOUT = 1880.0
 
 #: The longest one transport retry may wait, when the call set no budget.
 #:

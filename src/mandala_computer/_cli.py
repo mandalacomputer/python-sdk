@@ -1188,7 +1188,12 @@ def _cmd_terminal(args: argparse.Namespace) -> int:
     vnc = c.vnc
     if vnc is None or not vnc.terminal_url:
         if c.os == "windows":
-            _die(lambda s: f"{s(c.name)} is a Windows computer; terminals are Linux-only for now")
+            _die(
+                lambda s: (
+                    f"{s(c.name)} is a Windows computer, which has no terminal; "
+                    f"run commands with `{PROG} computers exec` instead"
+                )
+            )
         if c.status not in ("running", "suspended"):
             _die(lambda s: f"{s(c.name)} is {s(c.status or 'not running')} — start it, then retry")
         if vnc is not None and vnc.view_url and not vnc.token:
@@ -5950,7 +5955,9 @@ def _parser() -> _Parser:
     )
     terminal.set_defaults(fn=_cmd_terminal)
 
-    scp = sub.add_parser("scp", help="copy one file in or out of the guest")
+    scp = sub.add_parser(
+        "scp", help="copy one file in or out of the guest (not on macOS computers)"
+    )
     scp.add_argument("src", metavar="SRC", help="local path, or <computer>:/path")
     scp.add_argument("dst", metavar="DST", help="local path, or <computer>:/path")
     scp.add_argument(

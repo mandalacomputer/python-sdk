@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from typing import Any
 
 import httpx
@@ -88,10 +89,12 @@ def test_only_macos_reads_building_as_a_boot(kind: str) -> None:
     assert platform.statuses == ["running"]
 
 
-def test_a_suspend_refused_for_disk_space_on_macos_carries_no_outcome() -> None:
-    """The helper's ``True`` means the same keyed call may be sent again, which
-    is not so here: the key is spent."""
+@pytest.mark.parametrize("says_so", [True, False])
+def test_a_suspend_refused_for_disk_space_on_macos_was_not_started(says_so: bool) -> None:
+    """Read off the field: without it the answer promises nothing."""
     body = {"error": "too little free disk", "code": "insufficient_storage"}
+    if says_so:
+        body["suspend_outcome"] = "not_started"
 
     def handle(request: httpx.Request) -> httpx.Response:
         return httpx.Response(507, content=json.dumps(body).encode())
@@ -103,7 +106,109 @@ def test_a_suspend_refused_for_disk_space_on_macos_carries_no_outcome() -> None:
             computer.suspend()
     assert caught.value.status == 507
     assert caught.value.code == "insufficient_storage"
-    assert mc.suspend_not_started(caught.value) is False
+    assert mc.suspend_not_started(caught.value) is says_so
+
+
+class Clock:
+    """Time that only a sleep moves, for both halves of the SDK."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.now = 1000.0
+        real_sleep = asyncio.sleep
+
+        def sleep(seconds: float) -> None:
+            self.now += seconds
+
+        async def async_sleep(seconds: float) -> None:
+            self.now += seconds
+            await real_sleep(0)
+
+        monkeypatch.setattr(time, "monotonic", lambda: self.now)
+        monkeypatch.setattr(time, "sleep", sleep)
+        monkeypatch.setattr(asyncio, "sleep", async_sleep)
+
+
+class Booting(Platform):
+    """Reads ``building`` for ``seconds``, then ``running``, on ``clock``."""
+
+    def __init__(self, clock: Clock, seconds: float, os: str) -> None:
+        super().__init__("building", os=os)
+        self.clock = clock
+        self.ready = clock.now + seconds
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        if self.clock.now >= self.ready:
+            self.statuses = ["running"]
+            if request.url.path.endswith("/exec"):
+                guest = {"exit_code": 0, "stdout": "", "stderr": "", "timed_out": False}
+                return httpx.Response(200, json=guest)
+        return super().handle(request)
+
+
+def wait(kind: str, platform: Platform, call: str, **kwargs: Any) -> None:
+    """``call`` as a caller writes it, on a computer already seen booting."""
+    transport = httpx.MockTransport(platform.handle)
+    known = {"id": "vm-1", "status": "building", "os": platform.os}
+    if kind == "sync":
+        with mc.Client("com_t", http_client=httpx.Client(transport=transport)) as client:
+            target = client.computers if call == "launch" else mc.Computer(client._t, known)
+            getattr(target, call)(**kwargs)
+        return
+
+    async def go() -> None:
+        http = httpx.AsyncClient(transport=transport)
+        async with mc.AsyncClient("com_t", http_client=http) as client:
+            target = client.computers if call == "launch" else mc.AsyncComputer(client._t, known)
+            await getattr(target, call)(**kwargs)
+
+    asyncio.run(go())
+
+
+CALLS = [("wait_until_running", 120), ("wait_for_guest", 180), ("launch", 180)]
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+@pytest.mark.parametrize(("call", "_default"), CALLS)
+def test_a_macos_boot_of_four_minutes_is_waited_for_by_default(
+    kind: str, call: str, _default: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = Clock(monkeypatch)
+    wait(kind, Booting(clock, 240, "macos"), call)
+    assert 1240 <= clock.now < 1250
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+@pytest.mark.parametrize("os", ["macos", "linux"])
+@pytest.mark.parametrize(("call", "default"), CALLS)
+def test_a_wait_without_a_timeout_ends_at_the_default_of_its_os(
+    kind: str, os: str, call: str, default: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = Clock(monkeypatch)
+    budget = 300 if os == "macos" else default
+    with pytest.raises(mc.TimeoutError, match=f"{budget}s"):
+        wait(kind, Booting(clock, 3600, os), call)
+    assert clock.now == 1000 + budget
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+@pytest.mark.parametrize("timeout", [0, 10])
+@pytest.mark.parametrize(("call", "_default"), CALLS)
+def test_a_timeout_the_caller_passes_is_used_on_macos_too(
+    kind: str, timeout: int, call: str, _default: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = Clock(monkeypatch)
+    with pytest.raises(mc.TimeoutError):
+        wait(kind, Booting(clock, 240, "macos"), call, timeout=timeout)
+    assert clock.now == 1000 + timeout
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+@pytest.mark.parametrize("bad", [{"timeout": -1}, {"timeout": float("nan")}, {"poll": -1}])
+def test_a_launch_with_a_bad_wait_creates_nothing(kind: str, bad: dict[str, float]) -> None:
+    platform = Platform("building")
+    with pytest.raises(ValueError):
+        wait(kind, platform, "launch", **bad)
+    assert platform.calls == []
 
 
 class Resent(Platform):

@@ -411,8 +411,13 @@ _TERMINAL_COMPUTER = {
 @respx.mock
 def test_terminal_windows_guest_dies_plainly() -> None:
     _computer({"status": "running", "os": "windows"})
-    with pytest.raises(SystemExit, match="Windows"):
+    with pytest.raises(SystemExit) as info:
         _cli.main(["terminal", "dev"])
+    said = str(info.value)
+    assert "is a Windows computer, which has no terminal" in said
+    assert f"`{_cli.PROG} computers exec`" in said
+    # A macOS computer has one too.
+    assert "Linux" not in said
 
 
 @respx.mock

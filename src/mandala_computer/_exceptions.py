@@ -1083,10 +1083,24 @@ class ConflictError(APIError):
     of the refusals above until its deadline. A 409 that clears by waiting
     carries ``reason`` ``contention`` or ``starting`` (a computer whose disk is
     still being copied is one), which :func:`is_transient` already answers
-    ``True`` for. Apart from the two codes above, a 409 with no word does not
-    clear by waiting, so read its message for the step it names rather than
-    looping. The other exception is ``code`` ``TRIAL_CREATE_PENDING``: wait for
-    that trial's computer to finish being created rather than creating again.
+    ``True`` for.
+
+    Apart from the two codes above, a 409 with no word is normally not one
+    that waiting fixes, so read its message for the step it names rather than
+    looping. Three can still end without a change from you, and
+    :func:`is_transient` answers ``False`` for them on purpose, because sending
+    the same request in a loop is not the answer to any of them:
+
+    - ``code`` ``TRIAL_CREATE_PENDING``: wait for that trial's computer to
+      finish being created rather than creating again.
+    - ``code`` ``store_not_encrypted``, described above: try a create once or
+      twice, and a clone later.
+    - A macOS create whose message begins ``The Mac assigned to this account``,
+      with no ``code`` and no ``reason``. Nothing was created. When the message
+      says that Mac is halted, draining or not answering, a create sent later
+      can succeed once it is back in service; sent again at once it answers the
+      same. When it says the Mac is no longer registered, or is not registered
+      as a Mac, waiting does not help: contact support.
     """
 
 
@@ -1251,7 +1265,15 @@ class UnavailableError(APIError):
     - **A create or a resize could not check the plan**, because the fan-out
       that counts what you already hold came back short.
     - **The host has no room for another guest**, which clears when something
-      on it stops.
+      on it stops. Not so on a Mac: an account's macOS computers live on one
+      Mac, which holds at most two, counting stopped, suspended and building
+      ones, and keeps each one's memory aside until it is deleted. A macOS
+      create or clone past that usually carries :attr:`~APIError.code`
+      ``host_full``. Nothing was created, sending it again answers the same,
+      and stopping or suspending a computer does not help: delete one of the
+      account's macOS computers (never the one being cloned) or, for a create
+      when there are fewer than two and memory is short, ask for less
+      ``ram_mb``.
 
     ``builds.start()`` can also answer 503 with ``code``
     ``store_not_encrypted``: no builder verified as encrypting its storage is
@@ -1754,17 +1776,19 @@ def suspend_not_started(err: BaseException) -> bool:
     """Whether a refused ``suspend()`` was refused before it began saving.
 
     The platform puts ``suspend_outcome: "not_started"`` on a suspend refusal
-    (a ``400``, ``409`` or ``503``) made before this suspend attempt paused or
-    saved anything: the same call may be sent again, under the same
-    idempotency key, once whatever refused it has cleared (a ``503`` for disk
-    space, for example, after a while). It says nothing about the computer's
-    current state: a computer that was already suspended keeps its saved
-    session even when a later suspend is refused this way.
+    (a ``400``, ``409``, ``503`` or, on macOS, ``507``) made before this
+    suspend attempt paused or saved anything: suspend again once whatever
+    refused it has cleared (a shortage of disk space, for example, after a
+    while). The same idempotency key can be used again, except after two macOS
+    refusals, a ``507`` with ``code`` ``insufficient_storage`` and a ``503``
+    with ``code`` ``suspend_failed``: their key is spent (it answers 409
+    ``idempotency_outcome_unknown``), so send a new one. A call without
+    ``idempotency_key`` always sends a new one. It says nothing about the
+    computer's current state: a computer that was already suspended keeps its
+    saved session even when a later suspend is refused this way.
 
-    ``False`` means the field is absent, and then this call may have saved a
-    session. The exception is a 507 with ``code`` ``insufficient_storage``
-    (macOS only): it carries no field, but nothing was paused or saved; send it
-    again later under a new key. Whatever this returns, read the computer
+    ``False`` for a refused suspend means the field is absent, and then this
+    call may have saved a session. Whatever this returns, read the computer
     (:meth:`~mandala_computer.Computer.refresh`) before
     :meth:`~mandala_computer.Computer.stop`,
     :meth:`~mandala_computer.Computer.restart` or any other destructive
@@ -1777,7 +1801,7 @@ def suspend_not_started(err: BaseException) -> bool:
     ``503`` to a change, and whether to send the suspend again is the
     caller's decision.
     """
-    if not isinstance(err, APIError) or err.status not in (400, 409, 503):
+    if not isinstance(err, APIError) or err.status not in (400, 409, 503, 507):
         return False
     if err._redirected:
         return False
