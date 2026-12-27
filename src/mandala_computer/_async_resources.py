@@ -573,7 +573,8 @@ class AsyncComputers:
 
         A macOS computer that launch reads as ``building`` and then ``stopped`` or
         ``suspended`` has failed to boot: that raises, and launch does not start
-        it again. With ``start=False``, ``building`` can be the disk still being
+        it again. So does one whose create answers ``stopped``, unless that answer
+        is a replay. With ``start=False``, ``building`` can be the disk still being
         copied, so launch does start it.
         """
         # Before anything is created. Which default applies is known only once the
@@ -690,8 +691,12 @@ class AsyncComputers:
                 await computer.start()
             elif start:
                 # The loop above read this boot, so the waits below cannot tell
-                # that it ended.
-                failure = computer._macos_boot_failure(booting)
+                # that it ended. A create that was asked to start the computer
+                # and answers it stopped is one too: nothing else will start it.
+                fresh = not (replayed or read_afresh or start_admitted)
+                failure = computer._macos_boot_failure(
+                    booting or (fresh and computer.os == "macos")
+                )
                 if failure is not None:
                     raise failure
             await computer.wait_until_running(timeout=remaining(), poll=poll)

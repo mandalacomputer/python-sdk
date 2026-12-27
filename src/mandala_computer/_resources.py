@@ -604,7 +604,8 @@ class Computers:
 
         A macOS computer that launch reads as ``building`` and then ``stopped`` or
         ``suspended`` has failed to boot: that raises, and launch does not start
-        it again. With ``start=False``, ``building`` can be the disk still being
+        it again. So does one whose create answers ``stopped``, unless that answer
+        is a replay. With ``start=False``, ``building`` can be the disk still being
         copied, so launch does start it.
         """
         # Before anything is created. Which default applies is known only once the
@@ -732,8 +733,12 @@ class Computers:
                 computer.start()
             elif start:
                 # The loop above read this boot, so the waits below cannot tell
-                # that it ended.
-                failure = computer._macos_boot_failure(booting)
+                # that it ended. A create that was asked to start the computer
+                # and answers it stopped is one too: nothing else will start it.
+                fresh = not (replayed or read_afresh or start_admitted)
+                failure = computer._macos_boot_failure(
+                    booting or (fresh and computer.os == "macos")
+                )
                 if failure is not None:
                     raise failure
             computer.wait_until_running(timeout=remaining(), poll=poll)
@@ -3302,16 +3307,20 @@ class ApiKeys:
         Two more things stop, and the answer lists neither. Guest tokens end at
         once on every computer the key could reach (its computers for a key
         limited to computers, its workspace for a workspace-scoped key, else the
-        whole account), and none is issued there for ten minutes after. Agent
-        schedules that act as the key, because it created them or was the last
-        to change them, are paused with ``paused_reason`` ``"credential"``;
-        resume those with ``client.agent_schedules.resume(schedule_id)`` on a
-        client using another key, which they then act as. One that was already
-        paused keeps its own reason. To rotate a key without pausing them,
-        change each schedule with the new key before revoking the old one: any
+        whole account), and none is issued there for ten minutes after. For a
+        key that had already expired, both count from its expiry: revoking it
+        later does not end the tokens issued since. Agent schedules that act as
+        the key, because it created them or was the last to change them, are
+        paused with ``paused_reason`` ``"credential"``; resume those with
+        ``client.agent_schedules.resume(schedule_id)`` on a client using another
+        key, which they then act as. One that was already paused keeps its own
+        reason. To rotate a key without pausing them, change each schedule with
+        the new key before revoking the old one: any
         ``client.agent_schedules.update(...)`` moves it to the calling key, even
-        one that sends a value it already has. The new key must not expire or be
-        limited to computers."""
+        one that sends a value it already has. Read the schedules just before
+        (``client.agent_schedules.list()``): the update writes the value you
+        send over any newer edit. The new key must not expire or be limited to
+        computers."""
         resp = self._t.request("DELETE", _api.api_key(key_id))
         return ApiKeyRevoked.from_api(_api.json_or_none(resp))
 

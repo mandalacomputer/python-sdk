@@ -1894,8 +1894,11 @@ class Retention:
     plan that kept more than 7 daily goes on applying its window, still rolling,
     for at least 30 more days, and the account's owners are emailed the date it
     ends. After that the last 7 daily automatic snapshots are kept, or what a
-    smaller plan bought in the meantime keeps, and the rest are deleted. That is
-    a grace period and not a guarantee, and it cannot be read here.
+    smaller plan bought in the meantime keeps, and the rest are deleted. If that
+    smaller plan lapses too before the emailed date, the date does not move and
+    no new email is sent, so what it kept can go less than 30 days after its own
+    lapse. That is a grace period and not a guarantee, and it cannot be read
+    here.
 
     Only snapshots with :attr:`Snapshot.auto` are ever touched. One you took by
     hand is never aged out by this window, which is also how you keep something

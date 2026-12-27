@@ -3225,6 +3225,14 @@ def _cmd_api_keys_revoke(args: argparse.Namespace) -> int:
                 "or `webhooks delete` stops it",
                 file=sys.stderr,
             )
+    # Not the same as none, so it must not look like none.
+    if public_urls is None:
+        print(
+            f"{PROG}: the answer did not say which public URLs were made through this key; "
+            "check each computer's in the dashboard, or with "
+            "client.public_urls.list(computer_id) in the SDK",
+            file=sys.stderr,
+        )
     # Only a public one is open to anyone with the link, so only those are named.
     for u in public_urls or []:
         if u.access == "public":

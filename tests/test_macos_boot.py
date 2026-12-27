@@ -266,3 +266,36 @@ def test_a_resent_launch_starts_one_created_with_start_false(kind: str) -> None:
     platform = Resent("building", "stopped")
     run(kind, platform, "launch", timeout=5, start=False, idempotency_key="k")
     assert platform.calls.count("POST /vm-1/start") == 1
+
+
+class Refused(Platform):
+    """A create whose start was refused: made, answered ``stopped``, and left so."""
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path.endswith("/computers"):
+            self.calls.append("POST ")
+            record = {"id": "vm-1", "name": "mac", "status": "stopped", "os": self.os}
+            return httpx.Response(200, json=record)
+        return super().handle(request)
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+def test_a_launch_whose_macos_start_was_refused_raises_at_once(
+    kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = Clock(monkeypatch)
+    platform = Refused("stopped")
+    with pytest.raises(mc.MandalaError, match="launch of vm-1 failed: vm-1 is stopped") as caught:
+        wait(kind, platform, "launch")
+    assert not isinstance(caught.value, mc.TimeoutError)
+    assert clock.now == 1000
+    assert platform.calls == ["POST "]
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+def test_a_linux_launch_answered_stopped_is_still_waited_on(kind: str) -> None:
+    """There ``stopped`` is also how a start that was admitted reads at first."""
+    platform = Refused("stopped", "running", os="linux")
+    with pytest.raises(mc.TimeoutError):
+        run(kind, platform, "launch", timeout=0.2)
+    assert "GET /vm-1" in platform.calls
