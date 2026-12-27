@@ -2038,10 +2038,16 @@ def _cmd_scp(args: argparse.Namespace) -> int:
         with _client() as client:
             computer = _resolve_to_change(client, target)
             if resumable and (computer.os == "windows" or looks_windows_guest_path(remote_path)):
+                if size > FILE_SIZE_LIMIT:
+                    _die(
+                        f"{args.src} exceeds the 64 MiB file-transfer limit; larger uploads "
+                        "are Linux only",
+                        "too_large",
+                    )
                 _die(
-                    f"{args.src} exceeds the 64 MiB file-transfer limit; larger uploads "
-                    "are Linux only",
-                    "too_large",
+                    "--upload-id resumes a resumable upload, which is for Linux computers only; "
+                    "leave it out to send this file in one request",
+                    "invalid_arguments",
                 )
             try:
                 if data is None:
@@ -4378,7 +4384,11 @@ def _schedule_fields(p: argparse.ArgumentParser) -> None:
     p.add_argument("--model", help="the model each run uses")
     p.add_argument("--max-steps", type=int, metavar="N", help="the step cap of each run, 1 to 500")
     p.add_argument(
-        "--max-cost-usd", type=float, metavar="USD", help="the most each run may spend, 0.25 to 20"
+        "--max-cost-usd",
+        type=float,
+        metavar="USD",
+        help="the AI-credit budget of each run, 0.25 to 20 (2 if never set); "
+        "the last model call can go over it",
     )
 
 

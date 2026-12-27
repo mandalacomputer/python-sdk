@@ -301,15 +301,16 @@ class APIError(MandalaError):
     #: with no retained result published. ``None`` on every other error.
     retained_output: str | None = None
     #: Beside :attr:`retained_output`, when a limit is why no retained result
-    #: was published: ``"computer_quota"`` or ``"account_quota"`` (that
-    #: retained quota is full, and it clears only when objects expire or are
-    #: deleted: list them with :meth:`~mandala_computer.Computer.results` and
-    #: :meth:`~mandala_computer.Computer.artifacts`) or ``"capacity"`` (shared
-    #: store capacity was full: it frees as anyone's objects expire, but it is
-    #: shared fairly, so an account holding more than an equal share is refused
-    #: first, and for that account deleting its own objects is what helps).
-    #: ``None`` for any other
-    #: reason, and on every other error. An open set.
+    #: was published: ``"computer_quota"`` or ``"account_quota"`` (that retained
+    #: quota is full, and it clears when objects expire or are deleted: list
+    #: them with :meth:`~mandala_computer.Computer.results` and
+    #: :meth:`~mandala_computer.Computer.artifacts`; just after a failed capture
+    #: or publish, which no listing shows, it clears by itself within a few
+    #: seconds) or ``"capacity"`` (shared store capacity was full: it frees as
+    #: anyone's objects expire, but it is shared fairly, so an account holding
+    #: more than an equal share is refused first, and for that account deleting
+    #: its own objects is what helps). ``None`` for any other reason, and on
+    #: every other error. An open set.
     retained_output_reason: str | None = None
 
     def __init__(
@@ -511,20 +512,36 @@ class InsufficientCreditsError(APIError):
     """A funded agent run was refused for want of AI credits (402).
 
     Raised by :meth:`~mandala_computer.Computer.agent`,
-    :meth:`~mandala_computer.Computer.agent_stream` and
-    :meth:`~mandala_computer.Computer.agent_once` (and their async twins) when
-    the run was started without a ``model_key`` — so it would have run on the
-    account's Mandala AI credits — and the account did not have the $0.02 the
-    first model call needs at least. The platform says so with a 402 carrying
+    :meth:`~mandala_computer.Computer.agent_stream`,
+    :meth:`~mandala_computer.Computer.agent_once` and
+    :meth:`~mandala_computer.Computer.start_agent_run` (and their async twins)
+    when the run was started without a ``model_key``, so it would have run on
+    the account's Mandala AI credits, and the account did not have enough credit
+    for the first model call: about $0.03 on ``claude-sonnet-5-5`` or $0.06 on
+    ``claude-opus-5-5`` with a short prompt, more with a long prompt or
+    conversation history. The platform says so with a 402 carrying
     :attr:`top_up_url`, which is what tells it apart from the model provider's
-    own 402 on a run with your key (:class:`ModelProviderError`). Nothing ran:
-    the refusal comes before the first model call.
+    own 402 on a run with your key (:class:`ModelProviderError`). Nothing ran
+    and nothing was spent: the refusal comes before the first model call.
+
+    The check made before a run starts counts the prompt only. When the credits
+    do not cover the conversation history as well (``messages`` or
+    ``thread_id``), or can no longer be held when the first model call is made,
+    the same 402 arrives after the run has started.
+    :meth:`~mandala_computer.Computer.agent` and
+    :meth:`~mandala_computer.Computer.agent_once` still raise this.
+    :meth:`~mandala_computer.Computer.agent_stream` yields an
+    :class:`~mandala_computer.AgentFailed` with ``status`` 402 and
+    ``top_up_url`` instead. A run started with
+    :meth:`~mandala_computer.Computer.start_agent_run` ends ``failed`` with
+    ``top_up_url`` on its ``error``.
 
     Not a :class:`PlanLimitError`: the plan is not what to change. Top up, wait
-    for the next grant, or pass your own ``model_key``; :func:`is_transient`
-    answers ``False``. A funded run whose credits run out PART WAY THROUGH is
-    not raised at all: it ends with ``stop`` ``"credits_exhausted"`` on its
-    result, because the steps it took are real.
+    for the next grant (after a renewal it is issued once the invoice is paid,
+    usually about an hour later), or pass your own ``model_key``;
+    :func:`is_transient` answers ``False``. A funded run whose credits run out
+    PART WAY THROUGH is not raised at all: it ends with ``stop``
+    ``"credits_exhausted"`` on its result, because the steps it took are real.
     """
 
     #: Where to add credits: the platform's ``top_up_url`` as an absolute

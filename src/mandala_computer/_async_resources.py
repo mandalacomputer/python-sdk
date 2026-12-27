@@ -908,6 +908,21 @@ class AsyncSnapshots:
         workspace. Otherwise it too is built from
         the disk, and the returned computer's :attr:`memory_dropped` says so;
         check it before assuming the session came across.
+
+        A clone built from a disk ends its build stopped, so start it after
+        :meth:`AsyncComputer.wait_until_built`; a resumed memory fork runs by
+        itself.
+
+        The new computer does not take the settings of the computer the snapshot
+        was taken of, on a memory fork too: the idle-suspend override (a
+        never-suspend ``0`` included), the snapshot schedule, the end time, the
+        browser proxy and the egress proxy are all unset. Set the ones you need
+        again on the copy. A memory fork resumes without its source's proxies,
+        so its traffic goes out directly until you set them; pass
+        ``memory=False`` to get a stopped copy you can configure before it runs.
+        No automatic snapshots are taken of it until you call
+        :meth:`AsyncComputer.set_schedule` (a macOS computer cannot have a
+        schedule).
         """
         path = _api.snapshot_action(snapshot_id, "clone")
         key = _api.idempotency_headers(idempotency_key)[_api.IDEMPOTENCY_KEY_HEADER]
@@ -1497,8 +1512,14 @@ class AsyncCredits:
         until it is ``None`` to walk older entries; entries recorded after the
         first page do not shift the pages behind it. ``limit`` is entries per
         page, 1 to 100 (the platform's default is 50). The balances and lots
-        are current on every page, not pinned to the first. Reading never
-        issues or expires credits.
+        are current on every page, not pinned to the first. Reading never issues
+        or expires credits.
+
+        After a plan renews, the last period's allowance has expired and the new
+        one is issued only once the renewal invoice is paid, usually about an
+        hour later. Until then, and for as long as the payment is declined,
+        ``grant.granted_micros`` is 0 and only other credit, such as a top-up,
+        funds an agent run.
 
         Amounts are integer micros (1,000,000 = $1), markup included.
         """

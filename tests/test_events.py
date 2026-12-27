@@ -842,6 +842,44 @@ def test_a_settled_refusal_is_not_retried(
     assert len(dialer.urls) == 1
 
 
+TOO_MANY_STREAMS = (
+    "this computer already has 8 event streams open, the most it allows at once; "
+    "close one of them and try again"
+)
+
+
+@pytest.mark.parametrize("on_reconnect", [False, True])
+@respx.mock
+def test_a_stream_past_the_limit_raises_what_the_platform_said_and_is_not_retried(
+    computer: mc.Computer, monkeypatch: pytest.MonkeyPatch, on_reconnect: bool
+) -> None:
+    route()
+    before = [[hello_frame(), event_frame("computer.idle")]] if on_reconnect else []
+    limit = refused(409, json.dumps({"error": TOO_MANY_STREAMS}).encode())
+    dialer = Dialer(*before, limit).install(monkeypatch)
+    with pytest.raises(mc.MandalaError, match=TOO_MANY_STREAMS):
+        list(computer.events(backoff=0.001))
+    assert len(dialer.urls) == len(before) + 1
+
+
+@pytest.mark.parametrize("on_reconnect", [False, True])
+@pytest.mark.asyncio
+async def test_an_async_stream_past_the_limit_is_not_retried_either(
+    monkeypatch: pytest.MonkeyPatch, on_reconnect: bool
+) -> None:
+    before = [[hello_frame(), event_frame("computer.idle")]] if on_reconnect else []
+    limit = refused(409, json.dumps({"error": TOO_MANY_STREAMS}).encode())
+    with respx.mock:
+        route()
+        dialer = Dialer(*before, limit, cls=AsyncFakeSocket).install(monkeypatch)
+        async with mc.AsyncClient("gck_test", base_url=BASE) as client:
+            c = await client.computers.get("vm-1")
+            with pytest.raises(mc.MandalaError, match=TOO_MANY_STREAMS):
+                async for _ in c.events(backoff=0.001):
+                    pass
+    assert len(dialer.urls) == len(before) + 1
+
+
 @respx.mock
 def test_a_watch_only_credential_is_refused_permanently(
     computer: mc.Computer, monkeypatch: pytest.MonkeyPatch
