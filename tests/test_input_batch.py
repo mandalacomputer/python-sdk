@@ -177,6 +177,19 @@ async def test_context_asked_for_and_not_answered_says_none_was_read(
 
 
 @respx.mock
+def test_every_action_on_a_macos_computer_reports_vnc(computer: mc.Computer) -> None:
+    rows = [
+        {"ok": True, "mechanism": "vnc", "x": 1, "y": 2},
+        {"ok": True, "mechanism": "vnc", "waited_ms": 1000},
+    ]
+    respx.post(INPUT).mock(httpx.Response(200, json={"ok": True, "completed": 2, "results": rows}))
+    click = {"type": "click", "x": 1, "y": 2, "button": "left"}
+    result = computer.input_batch([click, {"type": "wait"}])
+    assert [r.mechanism for r in result.results] == ["vnc", "vnc"]
+    assert [r.waited_ms for r in result.results] == [None, 1000]
+
+
+@respx.mock
 def test_a_typed_action_reports_its_mechanism(computer: mc.Computer) -> None:
     respx.post(INPUT).mock(
         httpx.Response(

@@ -136,10 +136,11 @@ a template's default) it waits until the guest has it, and with an
 them, since every connection the computer opens is closed until then.
 
 `launch(timeout=600)` allows a longer build. The default readiness budget is 180
-seconds, beginning after create returns. Disk, running, guest, secrets and proxy
-waits share the remaining budget, including elapsed start work. Create and start retain their
-usual transport deadlines, so this is not a total wall-clock limit on launch.
-`poll` defaults to 3 seconds for every stage. The async equivalent is
+seconds, or 300 for a macOS computer (which can take about five minutes to
+boot), beginning after create returns. Disk, running, guest, secrets and proxy
+waits share the remaining budget, including elapsed start work. Create and start
+retain their usual transport deadlines, so this is not a total wall-clock limit
+on launch. `poll` defaults to 3 seconds for every stage. The async equivalent is
 `await client.computers.launch(...)` on an `AsyncClient`; task cancellation
 propagates normally, as does interruption of a synchronous launch.
 
@@ -185,12 +186,27 @@ Computers are Linux desktops unless the account has been granted another
 operating system. macOS computers (`os == "macos"`) are available on request,
 per account, and show as `capabilities.macos`. They run on pay as you go (and
 Internal), and an owner must accept Apple's macOS licence before one starts
-(`MACOS_PLAN_REQUIRED` / `MACOS_LICENCE_REQUIRED` otherwise). Windows computers
-(`os == "windows"`) come only from an administrator's grant to the account,
-shown as `capabilities.windows`; no plan includes them, and such a computer
-cannot be cloned, resized or moved. Read the account's capabilities (or a
-computer's `os`) rather than assuming Linux; where this README says a feature
-is Linux-only, macOS and Windows computers refuse it.
+(`MACOS_PLAN_REQUIRED` / `MACOS_LICENCE_REQUIRED` otherwise). An account's macOS
+computers all live on one Mac, which holds at most two, counting stopped,
+suspended and building ones, and keeps each one's memory aside until it is
+deleted. A create or clone that does not fit is a `503` `UnavailableError`,
+usually with `code` `host_full`, and nothing is created: delete one of them,
+because stopping or suspending does not free the place. A clone needs a free
+place and as much memory as its source has. A macOS computer's settings cannot
+be changed after it is created: `rename()`, `resize()`, `set_idle_suspend()`,
+`set_end_time()`, `set_browser_proxy()` and `set_egress_proxy()` all raise
+`ConflictError` with `reason` `unsupported_on_macos`, which never clears. Choose
+its name, CPU and memory at create; its disk is always its template's size.
+Windows computers (`os == "windows"`) come only from an administrator's grant to
+the account, shown as `capabilities.windows`; no plan includes them, and such a
+computer cannot be cloned, resized or moved. Read the account's capabilities (or
+a computer's `os`) rather than assuming Linux; where this README says a feature
+is Linux-only, macOS and Windows computers refuse it. On a macOS computer these
+also raise a `ConflictError` whose `reason` is `unsupported_on_macos`, which
+never clears: `start_exec()` and `exec(desktop=True)`, file transfer and
+`list_directory()`, `windows()` and window actions, the clipboard, snapshot
+schedules, creating a browser connection or a credential gateway binding,
+publishing an artifact, SSH, and creating or changing a public URL.
 
 ### Sizes
 
@@ -228,6 +244,12 @@ if c.start_error:
     print(c.start_error)  # e.g. "no host had room to start it"
     c.start()  # often works on a second attempt
 ```
+
+On a macOS computer check `c.status` instead: a create without secrets never
+sets `start_error`, and a boot that fails after the create answered is not
+reported there either. `stopped` on the create's answer means the start was
+refused; `building` means it is booting (allow about five minutes, as
+`c.wait_until_running()` does), and `stopped` after that means the boot failed.
 
 ### Your own templates
 
@@ -546,10 +568,12 @@ no verified image for this exact document is available yet: finish the build,
 or restore an image that has gone missing or is still being verified. A `503`
 — `UnavailableError` — says no hypervisor has an image for that template *right
 now*, which is the one that can clear as it stands. A create can answer `503` for
-capacity as well, and that one is worth a smaller size rather than only a
-wait. A create answered `503` may still have made a computer, though — the
-platform answers a failure after the request was sent the same way — so list
-your computers before sending it again.
+capacity as well, and that one is worth a smaller size rather than only a wait.
+A macOS create is different when the account's Mac already holds two computers:
+neither a smaller size nor a wait helps, only deleting one of them (see
+`host_full` under [Errors](#errors)). A create answered `503` may still have
+made a computer, though — the platform answers a failure after the request was
+sent the same way — so list your computers before sending it again.
 
 Everything here has an async twin: `await client.templates.publish(doc)`,
 `await client.builds.wait(build.id)`, and `async for p in client.builds.events(...)`.
@@ -574,6 +598,11 @@ stays stopped. The method refreshes and returns the computer; check its state
 when you need to know whether it is running. The async client accepts the same
 keyword. Omit it (or pass `False`) for the ordinary start behavior.
 
+On a suspended macOS computer, `start(resume_only=True)` waits until the
+computer is running, up to about four minutes, and raises `ConflictError` if it
+does not come up. Use a client with a longer `timeout` (for example 300) for
+that call; the default is 60 seconds.
+
 After a stopped no-op, do not chain `wait_until_running()` or `wait_for_guest()`.
 Both reject a stopped computer the platform reports it is holding nothing for,
 which is the ordinary case here; where it reports nothing at all they wait
@@ -594,14 +623,24 @@ would have to guess which of those two you meant. Start it or stop it first.
 
 A refused `suspend()` says whether this attempt got as far as saving.
 `suspend_not_started(err)` is `True` when the platform refused this call before
-it paused or saved anything, so the same keyed call can be sent again later (a
-503 for lack of disk space, for example). It says nothing about the computer's
+it paused or saved anything, so you can suspend again later (after a 503 for
+lack of disk space, for example, or the 507 with `code` `insufficient_storage`
+that a macOS computer answers for the same shortage). The same idempotency key
+can be used again, except after that 507 or a macOS 503 with `code`
+`suspend_failed`: their key is spent and answers 409
+`idempotency_outcome_unknown`, so use a new one (`suspend()` sends a fresh key
+unless you pass `idempotency_key=`). It says nothing about the computer's
 current state: a computer that was already suspended keeps its saved session
 even when a later suspend is refused this way. When it is `False`, this call may
-have saved a session. The exception is a 507 with `code` `insufficient_storage`
-(macOS only): it reads `False`, but nothing was paused or saved; send it again
-later under a new key. Either way, `refresh()` before `stop()` or `restart()`: a
+have saved a session. Either way, `refresh()` before `stop()` or `restart()`: a
 stop discards a saved session.
+
+`suspend()` answers once the memory is on disk, which is usually seconds but can
+be minutes for a computer with a lot of memory, a busy disk or a macOS computer,
+so it waits up to 1880 seconds rather than the default 60. If the answer is lost
+anyway (a `ConnectionInterruptedError`, which includes `RequestTimeoutError`),
+the suspend may still be running or may have finished: `refresh()` before
+`stop()` or `restart()`.
 
 ```python
 from mandala_computer import APIError, suspend_not_started
@@ -619,7 +658,12 @@ destructive lifecycle action such as `stop()` or `restart()`.
 
 Only a `ConflictError` with `reason` `contention` clears on its own. With
 `unsupported` (a session its secrets never reached) it needs a stop and a
-start, and with no `reason` it is unclassified.
+start, and with no `reason` it is unclassified. A macOS computer with any secret
+bound cannot be suspended at all (`code` `secrets_bound`, `reason`
+`unsupported`), and a stop and a start does not change that: `stop()` it
+instead, which ends its session, or remove every binding with `set_secrets([])`
+and then `stop()` and `start()` it. A binding removed or renamed while it ran
+has the same effect until it boots again.
 
 **A computer can suspend without you asking.** Its host may suspend one nobody
 has used for the host's idle window. That window is set per host (30 minutes by
@@ -629,9 +673,11 @@ and `set_clipboard()` all count as use and resume it automatically;
 **`screenshot()` and `clipboard()` deliberately do not**, so a loop that only
 polls the screen — or waits for somebody to copy something — can watch its own
 machine go down under it. The two reads differ in what happens next:
-`screenshot()` keeps answering, while `clipboard()` starts raising
-`ConflictError`, because a suspended computer has no clipboard to read. Drive
-the desktop, or accept the resume.
+`screenshot()` keeps answering with the picture saved at the suspend (except on
+a macOS computer, which has none and raises `ConflictError` with
+`reason == "unavailable"`), while `clipboard()` starts raising `ConflictError`,
+because a suspended computer has no clipboard to read. Drive the desktop, or
+accept the resume.
 
 `wait_until_running()` raises rather than spinning if it finds a suspended or
 stopped computer **that nobody is starting**, because that state does not
@@ -698,13 +744,14 @@ start; the field is computed per response rather than stored, so it follows that
 rather than going stale. Keep the route below whichever you get.
 
 [`clipboard()` and `set_clipboard()`](#the-clipboard) are the route to build on
-— the reliable one, not merely the fallback — because they need nothing of the
-*hardware*: no cold boot, no permission from a browser. On Linux they ask one
-thing of the image (its desktop's clipboard tool: `xclip` on X11,
-`wl-clipboard` on Wayland) and say so in the answer when it is missing, which is one condition
-stated instead of two inferred. Where
-the socket *does* carry the clipboard the two do not fight over it: those
-methods write the same X `CLIPBOARD` selection the agent then offers onward.
+for Linux and Windows computers — the reliable one, not merely the fallback —
+because they need nothing of the *hardware*: no cold boot, no permission from a
+browser. On Linux they ask one thing of the image (its desktop's clipboard tool:
+`xclip` on X11, `wl-clipboard` on Wayland) and say so in the answer when it is
+missing, which is one condition stated instead of two inferred. A macOS computer
+refuses both with a `ConflictError`, `reason` `unsupported_on_macos`. Where the
+socket *does* carry the clipboard the two do not fight over it: those methods
+write the same X `CLIPBOARD` selection the agent then offers onward.
 
 Each socket's credential has a field of its own: `vnc.token` for `url`,
 `terminal_url` and `events_url`, and `vnc.view_token` for `view_url`. The socket
@@ -800,6 +847,9 @@ computer exists they are listed under its current name; once it is deleted they
 fall back to what it was called at the time, which is then the only thing left
 identifying where those bytes came from.
 
+Not supported on macOS computers: `ConflictError`, `reason`
+`unsupported_on_macos`.
+
 ### Resizing, and the idle window
 
 ```python
@@ -836,6 +886,8 @@ property of the host and changes when an operator changes it.
 The screen is not part of this. `resolution` is fixed for the life of a
 computer — it is chosen at [create](#use) and nowhere else.
 
+Not supported on macOS computers: `ConflictError`, `reason` `unsupported_on_macos`.
+
 ### Ending at a set time
 
 ```python
@@ -853,6 +905,8 @@ It moves with the computer between hosts, and a clone does not inherit it.
 to 366 days ahead; `ends_in_hours` is hours from now, fractions allowed, at most
 8784. Send one or the other. A host that cannot keep end times raises
 `ConflictError` with reason `unsupported`.
+
+Not supported on macOS computers: `ConflictError`, `reason` `unsupported_on_macos`.
 
 ### A proxy for the browsers
 
@@ -957,6 +1011,8 @@ change answered with another `5xx`, or not answered at all, may or may not have
 taken effect: read the computer, and if it names credentials and
 `egress_proxy_pending` stays true, send the setting again.
 
+Not supported on macOS computers: `ConflictError`, `reason` `unsupported_on_macos`.
+
 ### Growing past the host
 
 A resize is refused when the size asks for more RAM than the host the computer
@@ -1044,14 +1100,15 @@ c.triple_click(x, y)
 c.drag(900, 480, from_x=x, from_y=y)  # press, move through, release
 c.drag(900, 480, modifiers=("shift",))  # keys held for the whole drag
 c.scroll(x, y, direction="up", amount=3)  # also "left"/"right"
-c.type("some text")  # returns "physical", "unicode" or "mixed"
+c.type("some text")  # returns "physical", "unicode" or "mixed" ("vnc" on macOS)
 c.paste("Café — 東京 😀")  # clipboard + Ctrl+V; shift=True for Ctrl+Shift+V
 c.key("ctrl", "c")  # SDK names and X11 keysyms both work: "Return", "Page_Down"
-c.hold_key("Down", seconds=2)  # for keys that mean something while held
+c.hold_key("Down", seconds=2)  # for keys that mean something while held; at most 30 s, 10 on macOS
 c.wait(1.5)  # a pause inside the platform; what a model's `wait` action maps to
 c.cursor_position()  # (x, y), or None before anything has placed the pointer
 
-png = c.screenshot()  # full-resolution PNG (a suspended computer: its saved JPEG)
+# Full-resolution PNG (a suspended computer: its saved JPEG; a suspended Mac: ConflictError)
+png = c.screenshot()
 jpg = c.screenshot(width=320)  # downscaled JPEG — cheap enough to poll
 now = c.screenshot(fresh=True)  # skip the cache; what a drive loop wants
 # A crop in screen pixels, halved, as a JPEG: the cheaper frame to hand a model
@@ -1069,13 +1126,17 @@ whole, by GTK Unicode composition — supported in GTK3 applications such as
 Chromium and the Xfce terminal on Linux X11, and refused elsewhere. At most 400
 characters; bare CR and other control characters are refused. The platform
 checks the text before it resumes a suspended computer or presses anything, so a
-refusal types nothing. It returns the `mechanism` the platform reports, or
-`None` from one that reports none. Delivery is not acceptance: check the target
-received the text. A Unicode request can take over a minute, and the SDK waits
-that long. `paste()` is the fast way to insert text (1 to 8192 bytes of UTF-8):
-it replaces the clipboard, leaves it replaced, and succeeds when the shortcut was
-delivered, not when the application took it. Neither is safe to replay blind
-after an interrupted request — look first.
+refusal types nothing. It returns the `mechanism` the platform reports (always
+`"vnc"` on a macOS computer), or `None` from one that reports none. Delivery is
+not acceptance: check the target received the text. A Unicode request can take
+over a minute, and the SDK waits that long. `paste()` is the fast way to insert
+text (1 to 8192 bytes of UTF-8): it replaces the clipboard, leaves it replaced,
+and succeeds when the shortcut was delivered, not when the application took it.
+On a macOS computer `type()` takes printable ASCII, newlines and tabs only
+(anything else is a 400 and nothing is typed), and `paste()` is refused with an
+`APIError` (422, `reason` `unsupported_on_macos`), so neither can insert other
+text there. Neither is safe to replay blind after an interrupted request — look
+first.
 
 With no coordinate, a click lands wherever the pointer already is, and a `drag`
 with no `from_x`/`from_y` starts there too — refused if nothing has moved it
@@ -1138,7 +1199,8 @@ done = c.input_batch(
     ]
 )
 print(f"{done.completed} actions")
-png = c.screenshot(fresh=True)  # a `screenshot` action is only a marker
+# A `screenshot` action is only a marker (remove it for macOS, below).
+png = c.screenshot(fresh=True)
 ```
 
 The `openai` package's own action objects are taken as they are, so
@@ -1173,6 +1235,15 @@ A mapping takes `settle_ms` (0 to 5000) and `screenshot()`'s `width`, `scale`,
 `e.result.screenshot`. It costs the rate limit what a batch and a screenshot
 cost apart. A macOS computer answers only the full-size PNG.
 
+**On a macOS computer, remove `screenshot` actions before sending.** One stops
+the batch there with an `InputBatchError` after the actions before it ran. A
+`wait_for` check, a `back` or `forward` button, text that is not ASCII, or a
+fractional coordinate (outside a `drag` path) refuses the whole batch.
+Coordinates outside the screen stop the batch when that action runs, rather than
+being clamped. Drop the markers with
+`actions = [a for a in call.actions if a.type != "screenshot"]`, and send the
+rest only if any are left.
+
 **A batch can wait for the screen.** A `wait_for` step holds the batch until a
 condition is met, so it moves on when the screen has answered rather than after
 a guessed `wait`:
@@ -1198,7 +1269,8 @@ and 0 checks once. Anything else raises `ValueError` before anything is sent. A
 batch's check timeouts and one-second waits together are at most 60 seconds. A
 check that is not met stops the batch there as `InputBatchError` with status
 400, whose `result.error` names the condition. That 400 is not final: take a
-fresh screenshot and decide. Checks are only for batches.
+fresh screenshot and decide. Checks are only for batches. A macOS computer does
+not support them and refuses the batch.
 
 **Pass `fresh=True` whenever the image is feeding a decision.** A bare
 `screenshot()` may be answered from a frame up to 1.5 seconds old. That is the
@@ -1219,15 +1291,17 @@ add the region's `x` and `y` — (100, 50) in `corner` above is (200, 100) on th
 screen. On a macOS computer none of this shaping applies: `width`, `region`,
 `scale`, `format`, `quality` and `capture` are ignored and the answer is always
 a PNG of the whole screen, so do not divide by a requested scale or add a region
-offset; check `c.os == "macos"` first. A suspended computer is not woken by a
-screenshot: it answers with the JPEG saved when it was suspended, at most 640
-pixels wide, even where a PNG is the default. The bytes cannot tell you which
-you got — with `width` set a live capture is a JPEG too — so when it matters
-call `c.screenshot_info(...)`, which takes the same arguments and returns
-`ScreenshotInfo(data, content_type, suspended)`; `suspended` is the platform's
-`X-GC-Frame: suspended` marker. It cannot shape that picture either: a crop, a
-scale, `format="png"` or a quality raises `ConflictError` with `reason ==
-"unavailable"`, which does not clear by waiting.
+offset; check `c.os == "macos"` first. A suspended macOS computer has no saved
+picture, so every screenshot of one raises `ConflictError` with
+`reason == "unavailable"`; `start()` it first. Any other suspended computer is
+not woken by a screenshot either: it answers with the JPEG saved when it was
+suspended, at most 640 pixels wide, even where a PNG is the default. The bytes
+cannot tell you which you got — with `width` set a live capture is a JPEG too —
+so when it matters call `c.screenshot_info(...)`, which takes the same arguments
+and returns `ScreenshotInfo(data, content_type, suspended)`; `suspended` is the
+platform's `X-GC-Frame: suspended` marker. It cannot shape that picture either: a
+crop, a scale, `format="png"` or a quality raises `ConflictError` with
+`reason == "unavailable"`, which does not clear by waiting.
 
 **To crop the capture you measured, pass its `capture`.** A live picture's
 `ScreenshotInfo` also has `capture`, the name of the capture it was cut from,
@@ -1723,9 +1797,9 @@ no cold boot, no permission from a browser. On a Linux guest what it does need
 is the desktop's clipboard tool in the guest — `xclip` on an X11 image, or
 `wl-clipboard` (`wl-paste`/`wl-copy`) on a Wayland one such as Omarchy, and
 `c.desktop` says which — and every current image carries the tool its desktop
-needs. So in practice this is the road that works on every computer, and where
-it is not, the refusal says so. (The other road is RFB extended cut text over
-the desktop socket, which is live and conditional; see
+needs. So in practice this is the road that works on every Linux and Windows
+computer, and where it is not, the refusal says so. (The other road is RFB
+extended cut text over the desktop socket, which is live and conditional; see
 [Showing somebody the desktop](#showing-somebody-the-desktop).)
 
 Windows guests are served too, through the desktop session of the account
@@ -1733,6 +1807,11 @@ signed in there: with nobody signed in to the desktop the request answers 409,
 and a session that does not run it in time answers 409 with no `reason`, which
 may clear on a bounded retry. `paste()` writes the clipboard the same way, so
 the same holds for it.
+
+macOS computers do not support this: `clipboard()` and `set_clipboard()` raise
+`ConflictError` with `reason` `unsupported_on_macos`, and `paste()` is refused
+with a 422 and the same `reason`. None of these clears, so do not retry; use
+`type()` to enter text (printable ASCII, newlines and tabs on a Mac).
 
 ```python
 c.set_clipboard("https://mandala.computer")
@@ -1753,15 +1832,15 @@ rather than that a command ran.
 
 **Not every `ConflictError` here is worth retrying.** Classified refusals carry
 an `APIError.reason`: `contention` and `starting` clear on their own, while
-`unavailable`, `unsupported` and `running` require a different action.
-`is_transient()` therefore answers `True` for the first pair and `False` for
-the rest. A response classified as `unavailable` requires starting the computer
-or otherwise restoring access, and one classified as `running` requires stopping
-it, rather than retrying unchanged. Read the returned reason:
-being suspended alone does not determine the classification. A response with
-no recognised reason is unclassified, and `is_transient()` answers `False` for
-it: read the computer's state before deciding to retry, and keep any retry
-loop of your own bounded.
+`unavailable`, `unsupported` and `running` require a different action, and
+`unsupported_on_macos` never clears. `is_transient()` therefore answers `True`
+for the first pair and `False` for the rest. A response classified as
+`unavailable` requires starting the computer or otherwise restoring access, and
+one classified as `running` requires stopping it, rather than retrying
+unchanged. Read the returned reason: being suspended alone does not determine
+the classification. A response with no recognised reason is unclassified, and
+`is_transient()` answers `False` for it: read the computer's state before
+deciding to retry, and keep any retry loop of your own bounded.
 
 Two others worth knowing. A **400** here never clears: a computer whose image lacks
 its desktop's clipboard tool (`xclip` on X11, `wl-clipboard` on Wayland) is
@@ -2290,7 +2369,8 @@ callable.
 - **What the platform caps, the driver spans.** A `key` with `repeat` is pressed
   once per repeat, text longer than 400 characters is typed in pieces, and a
   `wait` of up to 300 seconds is waited in the platform's 30-second pieces. A
-  `hold_key` is at most 30 seconds, because a hold cannot be split.
+  `hold_key` is at most 30 seconds (10 on a macOS computer), because a hold
+  cannot be split.
 - **`zoom`** crops the platform's capture, in the capture's own pixels, and
   shrinks the crop to fit the model. It needs a screenshot first, because the
   region is a rectangle of one. Each zoom measures a fresh capture on the
@@ -2298,8 +2378,16 @@ callable.
   its computer reports, and cuts the crop from THAT capture by name, so a
   display that changes size in between cannot put it in the wrong place. A
   capture replaced before the crop arrives is measured again, up to three
-  times. It needs a platform that names its captures (OPL-5852); on an older
-  one a zoom is an error result and the model takes a screenshot instead.
+  times. It needs screenshots that name their capture. A macOS computer's do
+  not, so there every zoom is an error result and the model takes a screenshot
+  instead.
+- **On a macOS computer** (`computer.os == "macos"`) three actions differ.
+  `zoom` always fails, so withhold it with
+  `configs={"zoom": {"enabled": False}}` and the model does not spend turns on
+  it. `hold_key` is at most 10 seconds. `type` takes printable ASCII, newlines
+  and tabs only: any other character is refused, and in text longer than 400
+  characters the pieces before it have already been typed, which the error
+  result says.
 - **A failure is an error result**, in the platform's own words, and the run
   goes on: the model reads it and adapts.
 
@@ -3611,8 +3699,12 @@ early, or a truncated history that reads as whole.
 
 `create()` returns as soon as the API does; the machine is starting, not ready.
 
-- `wait_until_built()` — a cloned computer's disk has been copied. Only clones
-  need this; it returns at once for anything else.
+- `wait_until_built()` — the computer no longer reads `building`: a cloned
+  computer's disk has been copied, or a macOS computer's boot has ended. It
+  returns at once for a computer that does not read `building`. On a macOS
+  computer, returning does not mean it booted: a failed boot reads `stopped` or
+  `suspended` and does not raise here, so check `status`, or use
+  `wait_until_running()`, which does raise.
 - `wait_until_running()` — the VM is up. The guest OS is still booting. Raises
   rather than waiting out the timeout on a failed build, or on a suspended,
   stopped or still-building computer the platform is holding nothing for — none
@@ -3666,10 +3758,14 @@ to boot yet — starting, stopping, snapshotting or cloning it raises
 `ConflictError` until the copy lands.
 
 A macOS computer also reads `building` while it boots, after a create, a start, a
-restart or a restore, all of which return before the boot is done. It can take
-about five minutes, so wait with `wait_until_running(timeout=300)`; `launch()`
-takes the same `timeout`. `stopped` or `suspended` after `building` means the
-boot failed, and those waits raise at once.
+restart or a restore, all of which return before the boot is done
+(`start(resume_only=True)` on a suspended Mac is the exception: it waits for the
+computer to be running, and raises `ConflictError` if it does not come up). It
+can take about five minutes, so on a macOS computer `wait_until_running()`,
+`wait_for_guest()` and `launch()` wait up to 300 seconds by default. On any
+other computer the defaults are 120, 180 and 180 seconds. `stopped` or
+`suspended` after `building` means the boot failed, and those waits raise at
+once.
 
 ```python
 snap = c.snapshot()
@@ -3916,7 +4012,11 @@ computer's snapshot does not record the screen: its `resolution` always reads
 when none was set), with the platform's answer in `raw`. It is read strictly:
 an answer missing a field, with an `enabled` that is not a boolean, an hour or
 minute out of range, or no timezone raises `MandalaError`. Until 0.13.0 these
-returned the answer as a plain `dict`.
+returned the answer as a plain `dict`. A macOS computer has no snapshot
+schedule: all three, reading included, raise a `ConflictError` whose `reason` is
+`unsupported_on_macos`, which never clears. Take its snapshots with
+`c.snapshot()` while it is stopped with no saved session, and check `c.os`
+before setting schedules over a list of computers.
 
 `c.snapshot_schedule` is the same window carried on the computer itself, as the
 platform's mapping, for a caller that already holds one and would rather not
@@ -4161,8 +4261,10 @@ fields remain available in `raw`.
 which come only from an administrator's grant to the account, never from a
 plan.
 `capabilities.macos` says whether this account may create macOS computers
-(`os == "macos"`), which are available on request rather than with a plan; it
-reads `False` against a platform that does not send it.
+(`os == "macos"`), which are available on request rather than with a plan; the
+account's Mac holds at most two, stopped and suspended ones included, which the
+remaining kept-computers figure does not take into account. It reads `False`
+against a platform that does not send it.
 
 Configured vCPU and disk GB include all kept computers, including stopped ones;
 disk is provisioned capacity, not filesystem occupancy. Running/reserved RAM MB
@@ -4849,6 +4951,10 @@ resume consumes running capacity. Pass `no_wake=True` to any transfer to require
 computer instead: one that is not running raises `ComputerNotRunningError`, a
 `ConflictError` that is not transient, since only a start changes it.
 
+A macOS computer has no file transfer: every call in this section raises a
+`ConflictError` whose `reason` is `unsupported_on_macos`, running or not, and
+waiting does not change it. Use `exec()` to read or write files there.
+
 ```python
 try:
     log = c.read_file("/var/log/app.log", no_wake=True)
@@ -5208,6 +5314,7 @@ policy. None of these has a class of its own, and none is `is_transient()`:
 | `STORAGE_OVER_PLAN` | 402 | the account stores more than its plan allows: a create, clone, start, restart, restore or resume (including a call that would wake a suspended computer) is refused until it fits again. Delete snapshots or computers, or choose a larger plan |
 | `MACOS_LICENCE_REQUIRED` | 403 | a macOS computer asked to start, restart, restore or resume, or a clone of a computer or snapshot on a Mac, on an account that has not accepted Apple's macOS licence: an owner accepts it on the Billing page, then the same request succeeds |
 | `MACOS_PLAN_REQUIRED` | 403 | a macOS computer asked to come up on an account whose plan macOS does not run on (it runs on pay as you go and the Internal plan). Final until the plan changes: sending it again does not help |
+| `host_full` | 503 | a macOS create, or a clone of a computer or snapshot on a Mac, when the account's Mac is full: it holds at most two computers, stopped, suspended and building ones included, and keeps each one's memory aside until it is deleted. Nothing was created. Sending it again, stopping or suspending does not help: delete one of the account's macOS computers (never the one being cloned; keep the snapshots if you are cloning one) or, for a create when fewer than two exist, ask for less `ram_mb`. A full Mac can also refuse a create with no `code` |
 | `store_not_encrypted` | 409 | a create or clone would have placed a new computer on a host not verified right now as encrypting its storage. Nothing was done. A create sent again (same idempotency key) may be placed on another host, so try once or twice, not in a loop; a clone's source is unchanged, and a later retry may work once its host is verified again, or contact support |
 | `store_not_encrypted` | 503 | `builds.start()`: no builder verified as encrypting its storage is taking builds right now. Nothing was sent and no build was charged; sending the same build again later may work (raised as `UnavailableError`, with `code` set) |
 | `MFA_REQUIRED` | 403 | the account requires two-factor authentication and the person this credential acts for has not set it up. It carries `reason` `revoked`, but no new credential is needed: they set it up in the dashboard, under Settings, Security, and the same credential works again |
@@ -5387,16 +5494,16 @@ it stopped, such as a resize — stop it; waiting never helps), `unsupported`,
 `exists`, `revoked`, `name_taken` (a secret name the account already uses —
 pick another), `stale_revision` (a secret write naming a `revision_id` that
 has moved — read it again) and `unsupported_on_macos` (a macOS computer cannot
-have this, such as SSH) make it answer `False`. The set is open: an absent
-or unknown word is treated as unclassified, and an unclassified `ConflictError`
-answers `False`, because the platform says absent means no classification and
-that treating every 409 as transient loops forever. The exceptions are two
-`code`s documented as passing, which answer `True` on a body with no `reason`:
-`idempotency_in_progress` (the keyed call is still running; send it again with
-the same key for its answer) and `WORKSPACE_MOVING` (the computer is being moved
-to another workspace; a `WORKSPACE_MOVING` that says `reason: "unsupported"` is
-a change that needs the dashboard, and stays `False`). Until 0.13.0 an
-unclassified 409 answered `True`.
+have this, such as SSH, a rename or a resize) make it answer `False`. The set is
+open: an absent or unknown word is treated as unclassified, and an unclassified
+`ConflictError` answers `False`, because the platform says absent means no
+classification and that treating every 409 as transient loops forever. The
+exceptions are two `code`s documented as passing, which answer `True` on a body
+with no `reason`: `idempotency_in_progress` (the keyed call is still running;
+send it again with the same key for its answer) and `WORKSPACE_MOVING` (the
+computer is being moved to another workspace; a `WORKSPACE_MOVING` that says
+`reason: "unsupported"` is a change that needs the dashboard, and stays
+`False`). Until 0.13.0 an unclassified 409 answered `True`.
 
 So these never answer `True`, whatever the loop: a public URL's `LABEL_TAKEN`
 or `PUBLIC_URL_LIMIT`, a webhook past the account's subscription cap or a test
@@ -5406,10 +5513,17 @@ seventeenth background command on one computer, `MoveRequiredError`,
 `template_image_preparing`. A 409 that clears by waiting carries `reason`
 `contention` or `starting` (a disk still being copied, another computer's move
 running on the account), and `is_transient` already answers `True` for it.
-Apart from the two passing `code`s above, a 409 with no `reason` is not one that
-waiting fixes: read the message for the step it names rather than retrying. The
-one other exception is `TRIAL_CREATE_PENDING` (see the code table above): wait
-for that computer, and never create again.
+Apart from the two passing `code`s above, a 409 with no `reason` is normally not
+one that waiting fixes: read the message for the step it names rather than
+retrying. Three can still end without a change from you, and `is_transient`
+answers `False` for them because a retry loop is not the answer:
+`TRIAL_CREATE_PENDING` (wait for that computer, and never create again);
+`store_not_encrypted` (try a create once or twice, a clone later; see the code
+table above for both); and a macOS create whose message begins
+`The Mac assigned to this account`, which has no `code` either. Nothing was
+created. If that Mac is halted, draining or not answering, a create sent later
+can succeed once it is back in service, but not one sent again at once. If it is
+no longer registered, or is not registered as a Mac, contact support.
 
 A retry loop on it terminates because it has a deadline, not because of any
 status: a guest agent that stays silent past its boot window does stop being a
@@ -5585,7 +5699,9 @@ removal failed). An interrupted one names its upload id: send the same `scp`
 again with `--upload-id ID` and the unchanged file to carry on from what the
 guest holds. A file over 2 GiB is refused before it is read.
 `--no-overwrite` makes an upload create-only: a guest path that is already
-taken is refused, and that upload writes nothing. It is refused on a download.
+taken is refused, and that upload writes nothing. It is refused on a download. A
+macOS computer refuses `scp` in both directions (`unsupported_on_macos`): it has
+no file transfer.
 
 A few answers worth recognizing. A suspended computer is not resumed by
 `terminal`, unlike the rest of the API: it is refused, and the fix is to start

@@ -125,6 +125,8 @@ _ZOOM_TRIES = 3
 
 #: The platform's ceiling on one ``wait`` or one held key, in seconds.
 _PLATFORM_HOLD = 30
+#: The same ceiling for a held key on a macOS computer.
+_MACOS_HOLD = 10
 #: The toolset's own ceiling on ``wait``, which this splits into platform waits.
 _MAX_WAIT = 300
 #: The toolset's ceiling on ``key``'s ``repeat``.
@@ -292,10 +294,11 @@ def _waits(duration: object) -> list[float]:
     return out
 
 
-def _hold(duration: object) -> float:
+def _hold(duration: object, os: str | None) -> float:
     # A hold cannot be split the way a wait can: letting go half way is a
     # different gesture.
-    return _seconds(duration, "duration", _PLATFORM_HOLD, "; a key is held for 30 seconds at most")
+    high = _MACOS_HOLD if os == "macos" else _PLATFORM_HOLD
+    return _seconds(duration, "duration", high, f"; a key is held for {high} seconds at most")
 
 
 def _repeat(value: object) -> int:
@@ -527,10 +530,11 @@ def _platform(call: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
 class MandalaComputerToolset(BetaAbstractComputerToolset20260801):
     """A Mandala computer as Claude's computer toolset, ``computer_toolset_20260801``.
 
-    Every member is served. Screenshots are always fresh, because a cached
-    frame can predate the action it is meant to show and the model then repeats
-    the action. A screen larger than the model will take a picture of is
-    photographed smaller, by the platform, and the model's points are scaled
+    Every member is served on a Linux computer; on a macOS one ``zoom`` is
+    always an error result (see below). Screenshots are always fresh, because a
+    cached frame can predate the action it is meant to show and the model then
+    repeats the action. A screen larger than the model will take a picture of
+    is photographed smaller, by the platform, and the model's points are scaled
     back up. ``wait`` is spread over the platform's 30-second waits, ``key``'s
     ``repeat`` is pressed one at a time, and long text is typed in pieces.
 
@@ -539,9 +543,14 @@ class MandalaComputerToolset(BetaAbstractComputerToolset20260801):
     own pixels, and asks for the crop of THAT capture by the name the platform
     gave it, so a display that changes size in between cannot put the crop in
     the wrong place. A capture replaced before the crop arrives is measured
-    again, up to three times. It needs a platform that names its captures; on
-    one that does not, a zoom is an error result and the model takes a
-    screenshot instead.
+    again, up to three times. It needs screenshots that name their capture;
+    without that a zoom is an error result and the model takes a screenshot
+    instead.
+
+    On a macOS computer screenshots never name their capture, so every ``zoom``
+    fails: withhold it with ``configs={"zoom": {"enabled": False}}``. There
+    ``hold_key`` is at most 10 seconds, and ``type`` takes printable ASCII,
+    newlines and tabs only.
     """
 
     def __init__(
@@ -699,7 +708,7 @@ class MandalaComputerToolset(BetaAbstractComputerToolset20260801):
 
     def hold_key(self, context: BetaToolsetCallContext, input: BetaComputerHoldKeyInput) -> None:
         keys = _keys(input.text, "shift")
-        seconds = _hold(input.duration)
+        seconds = _hold(input.duration, self.computer.os)
         _platform(self.computer.hold_key, *keys, seconds=seconds)
 
     def wait(self, context: BetaToolsetCallContext, input: BetaComputerWaitInput) -> None:
@@ -878,7 +887,7 @@ class AsyncMandalaComputerToolset(BetaAsyncAbstractComputerToolset20260801):
         self, context: BetaToolsetCallContext, input: BetaComputerHoldKeyInput
     ) -> None:
         keys = _keys(input.text, "shift")
-        seconds = _hold(input.duration)
+        seconds = _hold(input.duration, self.computer.os)
         await _aplatform(self.computer.hold_key, *keys, seconds=seconds)
 
     async def wait(self, context: BetaToolsetCallContext, input: BetaComputerWaitInput) -> None:

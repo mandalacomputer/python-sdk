@@ -46,6 +46,7 @@ from ._client import (
     SNAPSHOT_POLL,
     SNAPSHOT_WAIT_TIMEOUT,
     STOP_TIMEOUT,
+    SUSPEND_TIMEOUT,
     Transport,
     _retained_exec_object,
     error_for_status,
@@ -1058,7 +1059,7 @@ def _input_batch_refusal(exc: APIError, where: str) -> APIError:
 def _mechanism(res: Mapping[str, Any]) -> str | None:
     """``mechanism`` off a ``type`` answer: a word, or ``None`` when absent.
 
-    An open set by position: the platform documents three words, and a fourth
+    An open set by position: the platform documents four words, and any other
     is shown as sent rather than refused.
     """
     value = res.get("mechanism")
@@ -1355,6 +1356,18 @@ def _require_background_pid(data: Mapping[str, Any]) -> None:
 #: Arbitrary, and any positive number would do; what matters is that a rate
 #: limit never retries instantly.
 RATE_LIMITED_FLOOR = 1.0
+
+
+#: The default budget, in seconds, of the readiness waits on a macOS computer,
+#: which can take about five minutes to boot.
+MACOS_READY_TIMEOUT = 300.0
+
+
+def ready_timeout(timeout: float | None, os: str, default: float) -> float:
+    """The caller's ``timeout``, or the default for this operating system."""
+    if timeout is not None:
+        return timeout
+    return MACOS_READY_TIMEOUT if os == "macos" else default
 
 
 def check_wait_args(timeout: float, poll: float) -> None:
@@ -2339,6 +2352,10 @@ class ComputerFields:
 
         Cleared by :meth:`Computer.refresh`, because it describes one start
         attempt rather than the machine.
+
+        A macOS create without secrets never sets it, even when the start was
+        refused, and a Mac boot that fails after the create answered is never
+        reported here: read :attr:`status`.
         """
         return str(self._data.get("start_error") or "")
 
@@ -3068,7 +3085,14 @@ class Computer(ComputerFields):
         servers may ignore the parameter and cold-boot a stopped computer.
 
         On a macOS computer this returns once the boot has started, not
-        finished: follow with ``wait_until_running(timeout=300)``.
+        finished: follow with ``wait_until_running()``. ``resume_only=True`` on
+        a suspended macOS computer is the exception: it answers only once the
+        computer is running, which can take up to about four minutes, and raises
+        :class:`~mandala_computer.ConflictError` if it does not come up. This
+        call uses the client's own request timeout (60 seconds by default), so
+        give the client a longer one, such as ``timeout=300``, for it. After a
+        :class:`~mandala_computer.RequestTimeoutError` the resume may still be
+        going on: read the computer before sending another start.
         """
         resp = self._t.request(
             "POST",
@@ -3123,25 +3147,49 @@ class Computer(ComputerFields):
         holding secrets, its guest did not say whether they reached this boot
         — and waiting does not clear it either.
 
+        A macOS computer with any secret bound cannot be suspended at all: it
+        is refused with ``code`` ``secrets_bound`` and ``reason``
+        ``unsupported``, nothing is paused or saved, and a stop and a start
+        does not change that while a secret is bound. :meth:`stop` it instead,
+        which ends its session, or remove every binding (``set_secrets([])``)
+        and then :meth:`stop` and :meth:`start` it: one whose binding was
+        removed or renamed while it ran is refused the same way until it boots
+        again.
+
         A :class:`~mandala_computer.UnavailableError` (503) can be the host
         lacking the disk space to save this computer's memory while keeping its
         own reserve free. On a macOS computer the same shortage is an
         :class:`~mandala_computer.APIError` with status 507 and ``code``
         ``insufficient_storage``: nothing was paused or saved and the computer
         is still running. Try again later under a NEW idempotency key (the same
-        one answers 409 ``idempotency_outcome_unknown``), or stop it.
+        one answers 409 ``idempotency_outcome_unknown``), or stop it. A macOS
+        computer can also answer 503 with ``code`` ``suspend_failed``; when
+        :func:`~mandala_computer.suspend_not_started` is true for it, nothing
+        was paused or saved, and it too needs a new key.
 
         :func:`~mandala_computer.suspend_not_started` says whether a refusal
-        (400, 409 or 503) came before this call paused or saved anything: then
-        the same keyed call may be sent again later. It says nothing about the
-        computer's current state (one that was already suspended still holds
-        its saved session). Whatever it says, :meth:`refresh` before
-        :meth:`stop`, :meth:`restart` or any other destructive lifecycle
-        action, because :meth:`stop` discards a saved session.
+        (400, 409, 503 or 507) came before this call paused or saved anything:
+        then suspend again later, under the same key except after a macOS 507
+        ``insufficient_storage`` or 503 ``suspend_failed``, which need a new
+        one. It says nothing about the computer's current state (one that was
+        already suspended still holds its saved session). Whatever it says,
+        :meth:`refresh` before :meth:`stop`, :meth:`restart` or any other
+        destructive lifecycle action, because :meth:`stop` discards a saved
+        session.
+
+        This call answers once the memory is on disk: usually seconds, but
+        minutes for a computer with a lot of memory, a busy disk or a macOS
+        computer. It widens finite read/write timeouts to at least 1880 seconds.
+        Larger or disabled timeouts remain unchanged; connect/pool limits do not
+        change. Giving up on the call does not cancel the suspend: after a
+        :class:`~mandala_computer.RequestTimeoutError` or another lost answer it
+        may still be saving or may have finished, so :meth:`refresh` before
+        :meth:`stop` or :meth:`restart`.
         """
         resp = self._t.request(
             "POST",
             _api.computer_action(self.id, "suspend"),
+            timeout=SUSPEND_TIMEOUT,
             headers=_api.idempotency_headers(idempotency_key),
         )
         self._operation_id = answered_operation_id(resp)
@@ -3230,6 +3278,11 @@ class Computer(ComputerFields):
         this computer exists they are listed under its current name; once it is
         deleted they fall back to what it was called at the time, which is then
         all that is left of it.
+
+        Refused on a macOS computer with a
+        :class:`~mandala_computer.ConflictError` whose ``reason`` is
+        ``"unsupported_on_macos"``. That never clears, so do not retry it.
+        Choose a macOS computer's name when you create it.
         """
         return self._patch("rename", _api.rename_body(name), idempotency_key)
 
@@ -3282,6 +3335,12 @@ class Computer(ComputerFields):
         Sizing is capped by the account's plan; exceeding a cap raises
         :class:`~mandala_computer.PlanLimitError` naming the limit. The screen is
         not part of this — see :attr:`resolution`, which is fixed at create.
+
+        Refused on a macOS computer with a
+        :class:`~mandala_computer.ConflictError` whose ``reason`` is
+        ``"unsupported_on_macos"``. That never clears, so do not retry it.
+        Choose a macOS computer's CPU and memory when you create it; its disk
+        is always its template's size.
         """
         return self._patch(
             "resize", _api.resize_body(cpu=cpu, ram_mb=ram_mb, disk_gb=disk_gb), idempotency_key
@@ -3474,6 +3533,10 @@ class Computer(ComputerFields):
         session in about a second — and input, exec and file transfers resume it
         automatically. Screenshots deliberately do not, so a loop that only
         polls the screen is the one thing this setting can surprise.
+
+        Refused on a macOS computer with a
+        :class:`~mandala_computer.ConflictError` whose ``reason`` is
+        ``"unsupported_on_macos"``. That never clears, so do not retry it.
         """
         return self._patch("set_idle_suspend", _api.idle_suspend_body(minutes), idempotency_key)
 
@@ -3507,6 +3570,10 @@ class Computer(ComputerFields):
         call's, measured from whenever that was sent. For ``ends_in_hours`` it
         is then only confirmed to be no later than hours from now: an earlier
         end time from that first call is accepted as it is.
+
+        Refused on a macOS computer with a
+        :class:`~mandala_computer.ConflictError` whose ``reason`` is
+        ``"unsupported_on_macos"``. That never clears, so do not retry it.
         """
         body = _api.end_time_body(ends_at, ends_in_hours)
         updated = self._patch("set_end_time", body, idempotency_key)
@@ -3532,7 +3599,9 @@ class Computer(ComputerFields):
         of the computer. A :class:`~mandala_computer.BrowserProxy` read off
         another computer can be passed as it is. The platform requires this to
         be the only change in its request, which is why it is a method of its
-        own. Linux only.
+        own. Linux only: a macOS computer refuses it with a
+        :class:`~mandala_computer.ConflictError` whose ``reason`` is
+        ``"unsupported_on_macos"``.
 
         A running computer has the change within seconds —
         :meth:`wait_for_browser_proxy` before starting a browser that must use
@@ -3571,6 +3640,10 @@ class Computer(ComputerFields):
         effect now 503. After any other 5xx, or no answer, it may or may not
         have taken effect: :meth:`refresh`, and send the setting again if it
         stays pending. Only the shape is checked here (:class:`ValueError`).
+
+        Refused on a macOS computer with a
+        :class:`~mandala_computer.ConflictError` whose ``reason`` is
+        ``"unsupported_on_macos"``. That never clears, so do not retry it.
         """
         return self._patch(
             "set_egress_proxy", _api.egress_proxy_update_body(proxy), idempotency_key
@@ -4032,13 +4105,18 @@ class Computer(ComputerFields):
     # --- readiness ------------------------------------------------------
 
     def wait_until_built(self, timeout: float = 900.0, poll: float = 5.0) -> Computer:
-        """Block until a cloned computer's disk has been copied.
+        """Block until this computer stops reading ``building``.
 
-        Returns immediately for anything not being built, so it is safe to call
-        on any computer. Raises :class:`~mandala_computer.MandalaError` if the
-        copy failed, and :class:`~mandala_computer.TimeoutError` if it is still
-        going when ``timeout`` runs out — the computer keeps building either
-        way; only the waiting stops.
+        That is a cloned computer's disk having been copied, or a macOS
+        computer's boot having ended. On a macOS computer returning does not
+        mean it booted: check that :attr:`status` is ``running``.
+
+        Returns immediately for a computer that does not read ``building``, so
+        it is safe to call on any computer. Raises
+        :class:`~mandala_computer.MandalaError` if the copy failed, and
+        :class:`~mandala_computer.TimeoutError` if it is still going when
+        ``timeout`` runs out — the computer keeps building either way; only the
+        waiting stops.
 
         The default timeout is generous because the work is: a compressed
         conversion of a 40 GB Windows disk takes several minutes on a busy host.
@@ -4078,7 +4156,7 @@ class Computer(ComputerFields):
                 if delay > poll:
                     time.sleep(min(delay - poll, max(deadline - time.monotonic(), 0.0)))
 
-    def wait_until_running(self, timeout: float = 120.0, poll: float = 2.0) -> Computer:
+    def wait_until_running(self, timeout: float | None = None, poll: float = 2.0) -> Computer:
         """Block until the machine is running.
 
         This is the *machine*, not the desktop: it returns as soon as the VM is
@@ -4099,9 +4177,11 @@ class Computer(ComputerFields):
         :meth:`_nothing_admitted`.
 
         A macOS computer reads ``building`` while it boots, which can take about
-        five minutes: pass ``timeout=300``. ``stopped`` or ``suspended`` after
-        ``building`` raises at once, because the boot failed or was stopped.
+        five minutes, so ``timeout`` defaults to 300 seconds there and to 120 on
+        any other computer. ``stopped`` or ``suspended`` after ``building``
+        raises at once, because the boot failed or was stopped.
         """
+        timeout = ready_timeout(timeout, self.os, 120.0)
         check_wait_args(timeout, poll)
         # BEFORE the first refresh, because the refresh is what destroys the
         # evidence. `start_error` rides on the create envelope and describes one
@@ -4184,7 +4264,7 @@ class Computer(ComputerFields):
                 continue
             time.sleep(min(poll, remaining))
 
-    def wait_for_guest(self, timeout: float = 180.0, poll: float = 3.0) -> Computer:
+    def wait_for_guest(self, timeout: float | None = None, poll: float = 3.0) -> Computer:
         """Block until the guest OS answers, by running a trivial command in it.
 
         Works on Linux and Windows: the probe is ``exit 0``, a builtin of both
@@ -4217,9 +4297,11 @@ class Computer(ComputerFields):
         running the probe counts as use and resumes its saved session.
 
         A macOS computer reads ``building`` while it boots, which can take about
-        five minutes: pass ``timeout=300``. ``stopped`` or ``suspended`` after
-        ``building`` raises at once, because the boot failed or was stopped.
+        five minutes, so ``timeout`` defaults to 300 seconds there and to 180 on
+        any other computer. ``stopped`` or ``suspended`` after ``building``
+        raises at once, because the boot failed or was stopped.
         """
+        timeout = ready_timeout(timeout, self.os, 180.0)
         check_wait_args(timeout, poll)
         deadline = time.monotonic() + timeout
         booting = False
@@ -4582,7 +4664,8 @@ class Computer(ComputerFields):
         for a thumbnail or a quick "has anything changed" check.
 
         A SUSPENDED computer is not woken: it answers with the JPEG saved when
-        it was suspended, at most 640 pixels wide, with or without ``width``.
+        it was suspended, at most 640 pixels wide, with or without ``width``
+        (except a macOS one, which has no saved picture and raises; see below).
         The bytes cannot tell you which one you got — with ``width`` set a live
         capture is a JPEG too — so call :meth:`screenshot_info` when it
         matters: its :attr:`~mandala_computer.ScreenshotInfo.suspended` is the
@@ -4626,10 +4709,15 @@ class Computer(ComputerFields):
         ``scale``, ``format``, ``quality`` and ``capture`` are ignored and the
         answer is always a PNG of the whole screen, so do not divide by a
         requested scale or add a region offset. Check ``computer.os == "macos"``
+        first. A suspended macOS computer has no saved picture: every screenshot
+        of one, with or without arguments, raises
+        :class:`~mandala_computer.ConflictError` with ``code``
+        ``"not_running"`` and ``reason`` ``"unavailable"``. It is not transient,
+        and the screenshot does not resume the computer; call :meth:`start`
         first.
 
-        A suspended computer has only its saved picture, a JPEG, and cannot
-        shape it: a crop, a scale, ``format="png"`` or a quality raises
+        Any other suspended computer has only its saved picture, a JPEG, and
+        cannot shape it: a crop, a scale, ``format="png"`` or a quality raises
         :class:`~mandala_computer.ConflictError` with ``reason`` set to
         ``"unavailable"`` — not transient; start the computer for a screen that
         can be shaped. ``width`` and ``format="jpeg"`` alone are still answered
@@ -4700,7 +4788,9 @@ class Computer(ComputerFields):
         :attr:`~mandala_computer.ScreenshotInfo.capture` and
         :attr:`~mandala_computer.ScreenshotInfo.capture_size` name the capture a
         live picture was cut from, to crop it by ``capture=`` (see
-        :meth:`screenshot`). Both are ``None`` on a macOS computer.
+        :meth:`screenshot`). Both are ``None`` on a macOS computer, where
+        ``suspended`` is always ``False``: a suspended one has no saved picture
+        and raises :class:`~mandala_computer.ConflictError` instead.
         """
         data, headers = self._t.binary_with_headers(
             "GET",
@@ -4788,10 +4878,12 @@ class Computer(ComputerFields):
         ``click(100, 200, "shift")`` to extend a selection.
 
         ``count=4`` presses the button four times (1 to 10), paced as a
-        double-click is. ``context=True`` returns the desktop's windows as they
-        stand just after the click — see :class:`InputContext` — which saves
-        listing them separately; without it this returns ``None``. Every other
-        input action but :meth:`cursor_position` takes ``context`` too.
+        double-click is. A macOS computer ignores ``count`` and clicks once,
+        without an error: use :meth:`double_click` or :meth:`triple_click`
+        there. ``context=True`` returns the desktop's windows as they stand
+        just after the click — see :class:`InputContext` — which saves listing
+        them separately; without it this returns ``None``. Every other input
+        action but :meth:`cursor_position` takes ``context`` too.
         """
         return self._click("left_click", x, y, modifiers, count, context)
 
@@ -4803,7 +4895,10 @@ class Computer(ComputerFields):
         count: int | None = None,
         context: bool = False,
     ) -> InputContext | None:
-        """A right click. Takes ``count`` and ``context`` as :meth:`click` does."""
+        """A right click. Takes ``count`` and ``context`` as :meth:`click` does.
+
+        A macOS computer ignores ``count`` and clicks once.
+        """
         return self._click("right_click", x, y, modifiers, count, context)
 
     def middle_click(
@@ -4814,7 +4909,10 @@ class Computer(ComputerFields):
         count: int | None = None,
         context: bool = False,
     ) -> InputContext | None:
-        """A middle click. Takes ``count`` and ``context`` as :meth:`click` does."""
+        """A middle click. Takes ``count`` and ``context`` as :meth:`click` does.
+
+        A macOS computer ignores ``count`` and clicks once.
+        """
         return self._click("middle_click", x, y, modifiers, count, context)
 
     def double_click(
@@ -4929,10 +5027,15 @@ class Computer(ComputerFields):
         suspended computer or presses anything.
 
         Returns the platform's ``mechanism``: ``"physical"``, ``"unicode"`` or
-        ``"mixed"``, or ``None`` from a platform that does not report one.
-        Delivery is not acceptance: check the target received the exact text.
-        For fast insertion of long or non-ASCII text, :meth:`paste` is the
-        better tool.
+        ``"mixed"``, always ``"vnc"`` on a macOS computer, or ``None`` from a
+        platform that does not report one. Delivery is not acceptance: check
+        the target received the exact text. For fast insertion of long or
+        non-ASCII text on Linux and Windows, :meth:`paste` is the better tool.
+
+        On a macOS computer only printable ASCII, newlines and tabs can be
+        typed: any other character refuses the whole request with a 400 before
+        anything is typed. :meth:`paste` is not available there either, so
+        split long text over several calls.
 
         A Unicode request can take over a minute, so the request is given that
         long. A failure or a lost response part way through can leave partial
@@ -4961,6 +5064,11 @@ class Computer(ComputerFields):
         and a Windows guest is served through the signed-in desktop session
         (see :meth:`clipboard` for its two 409s).
 
+        A macOS computer does not support this: it is refused with an
+        :class:`~mandala_computer.APIError` (``status`` 422, ``reason``
+        ``unsupported_on_macos``) and nothing is pasted. Sending it again does
+        not help. Use :meth:`type` there, which takes ASCII only.
+
         The clipboard is replaced and left that way. Success means the write and
         the shortcut were delivered, not that the application inserted the
         text — a paste-disabled field ignores it. An interrupted request can
@@ -4988,6 +5096,11 @@ class Computer(ComputerFields):
         For the keys that mean something while held rather than when tapped — an
         arrow key that repeats, a modifier that changes what a UI shows. Takes
         ``context`` as :meth:`click` does, read after the chord is released.
+
+        ``seconds`` is above 0 and at most 30, or at most 10 on a macOS
+        computer. More than 30 raises ``ValueError`` before anything is sent; a
+        hold of more than 10 seconds on a macOS computer is refused by the API
+        with a 400, and no key is pressed.
         """
         params = _api.input_params(context)
         body = _api.hold_key_body(keys, seconds)
@@ -5028,9 +5141,10 @@ class Computer(ComputerFields):
         The whole batch is checked first, here for shape and then by the
         platform for its budgets, before a suspended computer is woken or
         anything is sent, and it runs on one input lane so no other API input
-        interleaves. ``screenshot`` is a marker answered with ``ok``: read the
-        picture with :meth:`screenshot` afterwards. ``context=True`` adds the
-        desktop after the batch, as :meth:`click` does.
+        interleaves. ``screenshot`` is a marker answered with ``ok`` (except on
+        macOS, below): read the picture with :meth:`screenshot` afterwards.
+        ``context=True`` adds the desktop after the batch, as :meth:`click`
+        does.
 
         **Acting and looking in one call.** ``screenshot=True`` answers with
         the screen after the batch as ``result.screenshot`` (a
@@ -5051,9 +5165,21 @@ class Computer(ComputerFields):
         is refused with a :class:`~mandala_computer.ConflictError` before
         anything runs.
 
-        A batch may also hold checks, which are this platform's rather than
-        OpenAI's: ``{"type": "wait_for", "until": "screen_changed"}`` holds the
-        batch until the screen differs from just before the previous action,
+        **On a macOS computer** remove ``screenshot`` actions before sending:
+        one stops the batch there with an
+        :class:`~mandala_computer.InputBatchError` (status 400) after the
+        actions before it ran, and a suspended computer has been resumed by
+        then. A ``wait_for`` check, a ``back`` or ``forward`` button, text that
+        is not ASCII, or a coordinate or scroll distance that is not a whole
+        number (outside a ``drag`` path) refuses the whole batch before
+        anything runs. Coordinates outside the screen are not clamped there:
+        they stop the batch when that action runs, after the earlier ones were
+        applied.
+
+        A batch may also hold checks (not on a macOS computer), which are this
+        platform's rather than OpenAI's:
+        ``{"type": "wait_for", "until": "screen_changed"}`` holds the batch
+        until the screen differs from just before the previous action,
         ``"screen_stable"`` until it stops changing, and ``"window_title"``
         until the focused window's title contains ``contains`` (see
         :class:`~mandala_computer.InputWaitFor`). A passed check's result
@@ -5580,6 +5706,10 @@ class Computer(ComputerFields):
         instead: one that is not is refused with a
         :class:`~mandala_computer.ComputerNotRunningError` rather than resumed.
 
+        A macOS computer has no file transfer: this raises a
+        :class:`~mandala_computer.ConflictError` whose ``reason`` is
+        ``unsupported_on_macos``, which never clears. Use :meth:`exec` there.
+
         The whole file crosses in one request, so a file past the 64 MiB that
         one request moves raises :class:`~mandala_computer.FileTooLargeError`.
         That is a limit on the request rather than on the file:
@@ -5644,6 +5774,8 @@ class Computer(ComputerFields):
             head = c.read_file_part("/home/user/out.tar", length=512)
             tail = c.read_file_part("/var/log/build.log", offset=-4096)
 
+        Refused on a macOS computer, as :meth:`read_file` is.
+
         ``offset`` counts from the start of the file, or from its end when it is
         negative — the reading Python gives an index, and the one the ``Range``
         header's own tail form has. ``length`` is how many bytes to ask for, and
@@ -5696,6 +5828,8 @@ class Computer(ComputerFields):
         """Fetch a whole guest file of any size, a window at a time::
 
             c.download_file("/home/user/out.tar", "out.tar")
+
+        Refused on a macOS computer, as :meth:`read_file` is.
 
         Returns how many bytes were written. ``dest`` is a path to write, or an
         already-open binary file — a path is opened and closed here, a handle is
@@ -5799,6 +5933,8 @@ class Computer(ComputerFields):
         ``"unsupported"``, and one whose support could not be confirmed with a
         503; in both cases nothing was sent to the guest.
 
+        Refused on a macOS computer, as :meth:`read_file` is.
+
         ``no_wake`` is :meth:`read_file`'s: refuse a computer that is not
         running rather than resume it.
 
@@ -5841,6 +5977,8 @@ class Computer(ComputerFields):
         The final chunk publishes atomically. No partial destination is exposed.
         Each chunk must arrive within two minutes, with no 60-second gap; send
         smaller chunks on a slow link.
+
+        Refused on a macOS computer, as :meth:`read_file` is.
 
         Send one chunk per computer at a time. While another chunk for this
         computer is in flight, or the account already has its share of the
@@ -5889,7 +6027,10 @@ class Computer(ComputerFields):
         return progress
 
     def file_upload(self, path: str, upload_id: str, *, no_wake: bool = False) -> FileUpload:
-        """Read staged offset and completion, including after a lost reply."""
+        """Read staged offset and completion, including after a lost reply.
+
+        Refused on a macOS computer, as :meth:`read_file` is.
+        """
         params = _api.file_upload_params(path, upload_id, no_wake)
         try:
             result = self._t.json_object(
@@ -5902,7 +6043,10 @@ class Computer(ComputerFields):
         return FileUpload.from_api(result, params["path"], params["upload_id"])
 
     def cancel_file_upload(self, path: str, upload_id: str, *, no_wake: bool = False) -> None:
-        """Remove staging and its receipt; never deletes the published destination."""
+        """Remove staging and its receipt; never deletes the published destination.
+
+        Refused on a macOS computer, as :meth:`read_file` is.
+        """
         params = _api.file_upload_params(path, upload_id, no_wake)
         try:
             self._t.json_object(
@@ -5949,6 +6093,7 @@ class Computer(ComputerFields):
         use UploadInterruptedError. Errors carry upload_id for status/cleanup.
         On success call cancel_file_upload to remove the receipt.
         Staging consumes guest disk until cancelled; there is no automatic expiry.
+        Refused on a macOS computer, as :meth:`read_file` is.
         """
         identity = upload_id if upload_id is not None else uuid.uuid4().hex
         try:
@@ -6030,6 +6175,7 @@ class Computer(ComputerFields):
         ``path`` is an absolute directory. The computer must already be
         running: a listing never resumes one, and never extends its idle
         timer. Linux images with ``/usr/bin/python3`` only.
+        Refused on a macOS computer, as :meth:`read_file` is.
 
         Bounded, and not a page: a large directory answers
         :attr:`~mandala_computer.GuestDirectory.truncated` with an unordered
@@ -6202,6 +6348,12 @@ class Computer(ComputerFields):
         ``reason`` (it may clear on a retry; bound yours). The image-tool
         requirement below is for Linux guests.
 
+        Not available on a macOS computer: both this and :meth:`set_clipboard`
+        raise :class:`~mandala_computer.ConflictError` with ``reason``
+        ``unsupported_on_macos`` there. It never clears, so do not retry it;
+        check ``computer.os == "macos"`` first. To put text into a Mac, use
+        :meth:`type`, which takes printable ASCII, newlines and tabs there.
+
         This is the road that needs nothing of the HARDWARE — no cold boot, and
         no permission from a browser. The other road is RFB extended cut text
         over the desktop socket, which is live and needs a virtio-serial channel
@@ -6261,14 +6413,15 @@ class Computer(ComputerFields):
 
         NOT EVERY :class:`~mandala_computer.ConflictError` HERE IS WORTH
         RETRYING. Classified refusals carry :attr:`~mandala_computer.APIError.reason`:
-        ``contention`` and ``starting`` clear on their own, while ``unavailable``
-        and ``unsupported`` require a different action.
-        :func:`~mandala_computer.is_transient` answers ``True`` for the first
-        pair and ``False`` for the second. If ``unavailable`` is returned,
-        :meth:`start` the computer instead of retrying this request. An
-        absent or unknown reason is unclassified, and ``is_transient`` answers
-        ``False`` for it: read the computer's state before deciding to retry,
-        and bound any retry of your own.
+        ``contention`` and ``starting`` clear on their own, while
+        ``unavailable`` and ``unsupported`` require a different action and
+        ``unsupported_on_macos`` never clears (a macOS computer has no
+        clipboard access). :func:`~mandala_computer.is_transient` answers
+        ``True`` for the first pair and ``False`` for the rest. If
+        ``unavailable`` is returned, :meth:`start` the computer instead of
+        retrying this request. An absent or unknown reason is unclassified, and
+        ``is_transient`` answers ``False`` for it: read the computer's state
+        before deciding to retry, and bound any retry of your own.
 
         And one 400 here never clears at all, which matters more on this method
         than on the read for exactly that reason: a Linux guest needs its
@@ -6286,7 +6439,9 @@ class Computer(ComputerFields):
         outcome, as for every change.
 
         Windows guests are served through the signed-in account's desktop
-        session, as :meth:`clipboard` describes, with the same two 409s.
+        session, as :meth:`clipboard` describes, with the same two 409s. A
+        macOS computer refuses this, as :meth:`clipboard` describes, and is not
+        resumed for it.
         """
         try:
             self._t.json_object(
@@ -6533,6 +6688,11 @@ class Computer(ComputerFields):
         computer with no schedule as a disabled 00:00 UTC window. Use
         :meth:`refresh` to update the property. An answer that is not a whole
         schedule raises :class:`~mandala_computer.MandalaError`.
+
+        A macOS computer has no snapshot schedule: this raises a
+        :class:`~mandala_computer.ConflictError` whose ``reason`` is
+        ``unsupported_on_macos``, which never clears. Take its snapshots with
+        :meth:`snapshot` while it is stopped.
         """
         path = _api.computer_action(self.id, "schedule")
         return Schedule.from_api(self._t.json_object("GET", path), f"GET {path}")
@@ -6575,6 +6735,11 @@ class Computer(ComputerFields):
         :class:`~mandala_computer.MandalaError` and leaves
         :attr:`snapshot_schedule` as it was; the change may have been stored,
         so :meth:`refresh` to see it.
+
+        A macOS computer has no snapshot schedule: this raises a
+        :class:`~mandala_computer.ConflictError` whose ``reason`` is
+        ``unsupported_on_macos``, which never clears. Take its snapshots with
+        :meth:`snapshot` while it is stopped.
         """
         if hour is None or minute is None or tz is None:
             _api.check_schedule_args(enabled=enabled, hour=hour, minute=minute, tz=tz)
@@ -6601,6 +6766,11 @@ class Computer(ComputerFields):
         the schedule is gone. One that is not a JSON object at all raises
         before anything changes, because it may not be the platform's answer
         (a proxy's page, say) and so does not show the schedule was removed.
+
+        A macOS computer has no snapshot schedule: this raises a
+        :class:`~mandala_computer.ConflictError` whose ``reason`` is
+        ``unsupported_on_macos``, which never clears. Take its snapshots with
+        :meth:`snapshot` while it is stopped.
         """
         path = _api.computer_action(self.id, "schedule")
         # Raises for a body that is not an object, leaving the handle alone.

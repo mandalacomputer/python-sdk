@@ -779,18 +779,20 @@ class VncConnect:
         Keep the route below whichever you get.
 
         :meth:`Computer.clipboard` and :meth:`Computer.set_clipboard` are the
-        route to build on — the reliable one, not merely the fallback — because
-        they need nothing of the HARDWARE: no cold boot, and no permission from
-        a browser. What they do want is a guest with a desktop session they can
-        drive: on Linux a display and its desktop's clipboard tool in the image
-        (``xclip`` on X11, ``wl-clipboard`` on Wayland), where a computer whose
-        image lacks that tool gets a permanent 400 that names it; on Windows an
-        account signed in to the desktop, without which the request answers
-        409. That is a
-        much smaller set than the socket's two conditions, and unlike them it is
-        stated in the answer rather than left to be inferred. Where the socket
-        does carry the clipboard the two do not fight over it — those methods
-        write the same X CLIPBOARD selection the agent then offers onward.
+        route to build on for Linux and Windows computers — the reliable one,
+        not merely the fallback — because they need nothing of the HARDWARE: no
+        cold boot, and no permission from a browser. What they do want is a
+        guest with a desktop session they can drive: on Linux a display and its
+        desktop's clipboard tool in the image (``xclip`` on X11,
+        ``wl-clipboard`` on Wayland), where a computer whose image lacks that
+        tool gets a permanent 400 that names it; on Windows an account signed
+        in to the desktop, without which the request answers 409. That is a
+        much smaller set than the socket's two conditions, and unlike them it
+        is stated in the answer rather than left to be inferred. Where the
+        socket does carry the clipboard the two do not fight over it — those
+        methods write the same X CLIPBOARD selection the agent then offers
+        onward. A macOS computer has neither route: both methods raise
+        ConflictError with ``reason`` ``unsupported_on_macos``.
 
         They replace what this SDK documented here as a recipe over
         :meth:`Computer.exec` with ``desktop=True``, and going back to it is a
@@ -881,8 +883,9 @@ class VncConnect:
     #: conservative reading and deliberately not "unknown": the two ways to be
     #: wrong are not symmetric. A ``False`` about a working bridge costs a
     #: caller nothing but the socket, since :meth:`Computer.clipboard` and
-    #: :meth:`Computer.set_clipboard` work there too; a ``True`` about an absent
-    #: one is the silently dropped paste this field exists to end.
+    #: :meth:`Computer.set_clipboard` work there too (except on a macOS computer,
+    #: which refuses both); a ``True`` about an absent one is the silently
+    #: dropped paste this field exists to end.
     # Keyword-only so adding this field does not move the long-established
     # positional slot for ``raw``. Besides breaking construction, accepting an
     # old positional ``raw`` value here would make the hand-written repr render
@@ -2734,8 +2737,8 @@ class TypeResult:
     Without ``context`` it answers the ``mechanism`` alone, as it always has.
     """
 
-    #: ``"physical"``, ``"unicode"`` or ``"mixed"``, or ``None`` from a
-    #: platform that does not report one.
+    #: ``"physical"``, ``"unicode"`` or ``"mixed"``, always ``"vnc"`` on a macOS
+    #: computer, or ``None`` from a platform that does not report one.
     mechanism: str | None
     #: The desktop just after the typing.
     context: InputContext
@@ -2840,7 +2843,8 @@ class InputWaitFor(_WaitForFields):
     ``"screen_changed"`` (``region``), ``"screen_stable"`` (``region``,
     ``stable_ms``, 100 to 10000, default 500) or ``"window_title"`` (``contains``,
     1 to 256 bytes, required; Linux computers). ``timeout_ms`` is 0 to 30000,
-    default 10000, and 0 checks once.
+    default 10000, and 0 checks once. Not supported on macOS computers, which
+    refuse the whole batch.
     """
 
     type: Literal["wait_for"]
@@ -2882,11 +2886,14 @@ class InputBatchActionResult:
     #: The action was carried out.
     ok: bool
     #: On a ``type``: ``"physical"``, ``"unicode"`` or ``"mixed"``, as
-    #: :meth:`~mandala_computer.Computer.type` reports it. ``None`` otherwise.
+    #: :meth:`~mandala_computer.Computer.type` reports it, and ``None`` on any
+    #: other action. On a macOS computer every action reports ``"vnc"``, so do
+    #: not use this to tell which action was a ``type``.
     mechanism: str | None = None
     raw: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)
-    #: On a passed ``wait_for`` check: how long it waited, in milliseconds.
-    #: ``None`` otherwise. Keyword-only, so it changes no existing construction.
+    #: On a passed ``wait_for`` check, and on a ``wait`` on a macOS computer: how
+    #: long it waited, in milliseconds. ``None`` otherwise. Keyword-only, so it
+    #: changes no existing construction.
     waited_ms: int | None = field(default=None, kw_only=True)
 
 

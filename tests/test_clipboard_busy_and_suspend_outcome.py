@@ -10,6 +10,7 @@ answers ``True`` for it — on that route only. A refused suspend carries
 
 from __future__ import annotations
 
+import inspect
 from typing import Any
 
 import httpx
@@ -99,7 +100,7 @@ def test_a_hand_built_busy_503_is_not_transient() -> None:
 # --- suspend_not_started ----------------------------------------------------------
 
 
-@pytest.mark.parametrize("status", [400, 409, 503])
+@pytest.mark.parametrize("status", [400, 409, 503, 507])
 @respx.mock
 def test_a_suspend_refused_before_saving_says_so(status: int) -> None:
     body = {"error": "no room", "suspend_outcome": "not_started"}
@@ -109,12 +110,19 @@ def test_a_suspend_refused_before_saving_says_so(status: int) -> None:
     assert mc.suspend_not_started(info.value) is True
 
 
+@pytest.mark.parametrize(
+    ("status", "code"), [(503, None), (503, "suspend_failed"), (507, "insufficient_storage")]
+)
 @respx.mock
-async def test_an_async_suspend_refused_before_saving_says_so() -> None:
+async def test_an_async_suspend_refused_before_saving_says_so(
+    status: int, code: str | None
+) -> None:
     body = {"error": "no room", "suspend_outcome": "not_started"}
-    respx.post(SUSPEND).mock(httpx.Response(503, json=body))
+    if code is not None:
+        body["code"] = code
+    respx.post(SUSPEND).mock(httpx.Response(status, json=body))
     async with aclient() as c:
-        with pytest.raises(mc.UnavailableError) as info:
+        with pytest.raises(mc.APIError) as info:
             await mc.AsyncComputer(c._t, COMPUTER).suspend()
     assert mc.suspend_not_started(info.value) is True
     # Still the caller's decision: a 503 to a change is not blind-replayable.
@@ -145,6 +153,58 @@ def test_suspend_not_started_ignores_other_errors() -> None:
     redirected = mc.APIError("x", status=503, body=body)
     redirected._redirected = True
     assert mc.suspend_not_started(redirected) is False
+
+
+def test_both_suspends_say_the_same_things() -> None:
+    sync_doc = inspect.getdoc(mc.Computer.suspend) or ""
+    assert inspect.getdoc(mc.AsyncComputer.suspend) == sync_doc
+    for fact in (
+        "secrets_bound",
+        "insufficient_storage",
+        "suspend_failed",
+        "idempotency_outcome_unknown",
+        "1880 seconds",
+    ):
+        assert fact in sync_doc
+
+
+# --- how long a suspend may take --------------------------------------------------
+
+#: What the client is configured with, and the read and write a suspend then gets.
+BUDGETS = [(5, 1880), (60, 1880), (3600, 3600), (None, None)]
+
+
+def slow_save(seen: list[dict[str, float | None]]) -> httpx.MockTransport:
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            seen.append(request.extensions["timeout"])
+        return httpx.Response(200, json={**COMPUTER, "status": "suspended"})
+
+    return httpx.MockTransport(handle)
+
+
+@pytest.mark.parametrize(("configured", "expected"), BUDGETS)
+def test_a_suspend_is_given_as_long_as_the_save_may_take(
+    configured: float | None, expected: float | None
+) -> None:
+    seen: list[dict[str, float | None]] = []
+    timeout = httpx.Timeout(configured, connect=3, pool=4)
+    http = httpx.Client(transport=slow_save(seen), timeout=timeout)
+    with mc.Client("gck_test", base_url=BASE, http_client=http) as c:
+        assert mc.Computer(c._t, COMPUTER).suspend().is_suspended
+    assert seen == [{"connect": 3, "read": expected, "write": expected, "pool": 4}]
+
+
+@pytest.mark.parametrize(("configured", "expected"), BUDGETS)
+async def test_an_async_suspend_is_given_as_long_as_the_save_may_take(
+    configured: float | None, expected: float | None
+) -> None:
+    seen: list[dict[str, float | None]] = []
+    timeout = httpx.Timeout(configured, connect=3, pool=4)
+    http = httpx.AsyncClient(transport=slow_save(seen), timeout=timeout)
+    async with mc.AsyncClient("gck_test", base_url=BASE, http_client=http) as c:
+        assert (await mc.AsyncComputer(c._t, COMPUTER).suspend()).is_suspended
+    assert seen == [{"connect": 3, "read": expected, "write": expected, "pool": 4}]
 
 
 def test_only_a_direct_503_is_marked() -> None:

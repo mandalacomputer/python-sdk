@@ -77,8 +77,10 @@ class Desktop:
         intrusions: int = 0,
         named: bool = True,
         refuse_crop: httpx.Response | None = None,
+        os: str = "linux",
     ) -> None:
         self.screen = screen
+        self.os = os
         self.capture = capture or screen
         self.captures = list(captures or [])
         self.ignore_width = ignore_width
@@ -101,7 +103,7 @@ class Desktop:
             "id": "vm-1",
             "name": "vm-1",
             "status": "running",
-            "os": "linux",
+            "os": self.os,
             "resolution": f"{w}x{h}x24",
         }
 
@@ -650,6 +652,21 @@ def test_a_key_is_held_for_at_most_30_seconds() -> None:
     assert t.tool_result(use("hold_key", text="shift", duration=31))["is_error"] is True
     t.tool_result(use("hold_key", text="shift", duration=2))
     assert [(b["action"], b["duration"]) for b in d.inputs] == [("hold_key", 2)]
+
+
+@respx.mock
+async def test_a_macos_computer_holds_a_key_for_at_most_10_seconds() -> None:
+    d = Desktop((1280, 800), os="macos")
+    t = d.toolset()
+    other = AsyncMandalaComputerToolset(d.async_computer(), confirm=lambda context: True)
+    long = use("hold_key", text="shift", duration=15)
+    for refused in (t.tool_result(long), await other.tool_result(long)):
+        assert refused["is_error"] is True
+        assert "10 seconds at most" in text(refused)
+    assert d.inputs == []
+    t.tool_result(use("hold_key", text="shift", duration=10))
+    await other.tool_result(use("hold_key", text="shift", duration=10))
+    assert [b["duration"] for b in d.inputs] == [10, 10]
 
 
 # --- scrolling and waiting ------------------------------------------------------
