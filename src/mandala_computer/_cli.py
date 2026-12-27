@@ -3197,13 +3197,14 @@ def _cmd_api_keys_revoke(args: argparse.Namespace) -> int:
     _api.not_a_raw_key(args.id)
     with _client() as client:
         revoked = client.api_keys.revoke(args.id)
-    webhooks = revoked.webhooks
+    webhooks, public_urls = revoked.webhooks, revoked.public_urls
     if args.json:
         _json(
             {
                 "id": args.id,
                 "revoked": True,
                 "webhooks": None if webhooks is None else [w.raw for w in webhooks],
+                "public_urls": None if public_urls is None else [u.raw for u in public_urls],
             }
         )
         return 0
@@ -3216,6 +3217,16 @@ def _cmd_api_keys_revoke(args: argparse.Namespace) -> int:
                 f"{PROG}: webhook {_shown(w.id)} ({_shown(w.url)}) was made through this key "
                 f"and is still delivering; `{PROG} webhooks update {_shown(w.id)} --disable` "
                 "or `webhooks delete` stops it",
+                file=sys.stderr,
+            )
+    # Only a public one is open to anyone with the link, so only those are named.
+    for u in public_urls or []:
+        if u.access == "public":
+            print(
+                f"{PROG}: public URL {_shown(u.url)} (port {u.port} of {_shown(u.computer_id)}) "
+                "was made or changed through this key and is still open to anyone with the link; "
+                "make it private or delete it in the dashboard, or with "
+                'client.public_urls.update(..., access="private") or .delete(...) in the SDK',
                 file=sys.stderr,
             )
     return 0
@@ -4464,6 +4475,12 @@ def _cmd_guest_token(args: argparse.Namespace) -> int:
         f"{_shown(c.name or c.id)}: guest tokens {'on' if setting.enabled else 'off'} "
         f"({setting.active_tokens} active{tail})"
     )
+    if c.os == "macos":
+        print(
+            "no effect on macOS: programs on this computer cannot fetch a guest token; "
+            "use an API key limited to it"
+        )
+        return 0
     print(
         "fetch from inside the computer: GET "
         f"{_shown(setting.token_url)} with the header Mandala-Metadata: true"

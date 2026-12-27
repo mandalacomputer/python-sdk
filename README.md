@@ -705,7 +705,31 @@ over it either — the daemon takes that capability out of the connection as it 
 negotiated, so whatever the person at the desktop copies, a password included,
 is not visible to whoever holds the watch-only link. `token` is root-equivalent
 on that machine. Neither is your API key — which is every computer on the account, forever, and
-must never reach a browser. Both end when the computer restarts.
+must never reach a browser.
+
+Neither expires on a timer, but both are reissued. On one computer, a restart or
+a move to another workspace reissues both (a stop followed by a start does not).
+On every computer of the account, both are reissued when anyone is removed from
+the account or lowered to viewer, the account or someone on it is suspended, a
+credential is revoked as leaked with its desktop links, two-factor
+authentication becomes required while someone on the account has none, or
+someone on an account that requires it turns theirs off or has it removed.
+Losing seats reissues both when a member or owner loses a seat, and only
+`view_token` when only viewers do. After a reissue the old credential is refused
+for new connections, and the computer's open desktop, terminal and event sockets
+are closed. So a published `embed_url` can stop working though no computer
+restarted: read the computer again (`c.refresh()` or `client.computers.get(id)`)
+rather than cache the URL or the tokens.
+
+A computer takes at most 16 desktop connections at once, and at most 12 of them
+may be watch-only (`view_url` and `embed_url`) or through a share link, so an
+embed with more viewers than that turns the rest away. Across all of one
+account's computers on the same server the limits are 48 and 40, and a busy
+server can allow fewer. They count against the account that owns the computer,
+whoever is connected. A connection past a limit is refused with a `409` on the
+WebSocket upgrade, with no `reason` (code in a browser sees only a failed
+connection), and retrying does not help until an open connection closes. These
+limits do not apply to a macOS computer.
 
 Whether the clipboard crosses that socket is a property of the computer, and
 `c.vnc.clipboard` is the field that answers it:
@@ -3359,15 +3383,17 @@ attempts and nothing has been accepted for a day, the subscription reads
 `enabled=False` with `disabled_reason="failing"` — `hook.is_failing` — and
 pending deliveries are dropped. `client.webhooks.update(hook.id, enabled=True)`
 starts it fresh. When the account moves to a plan without webhooks, its
-subscriptions read `disabled_reason="plan"` and `enabled=True` is refused
-(402); choosing a plan with webhooks enables them again, oldest first, as many
-as the plan allows. A subscription reads `disabled_reason="creator_removed"`
-when the person in `created_by` was removed from the account, left it, or was
-made a viewer, `"key_revoked"` when the key in `created_by` was revoked as
-leaked from the dashboard, and `"session_revoked"` when the dashboard session
-it was made, retargeted or turned back on from was signed out as leaked; none
-of these three comes back on its own, and an owner or member enables it again
-with an update. An update sends only what you name; `events=[]` or
+subscriptions read `disabled_reason="plan"` and `enabled=True` is refused (402);
+choosing a plan with webhooks enables them again, oldest first, as many as the
+plan allows. A subscription reads `disabled_reason="creator_removed"` when the
+person in `created_by`, or the person who last turned it back on, was removed
+from the account, left it, or was made a viewer, `"key_revoked"` when the key it
+was made, retargeted or last turned back on through was revoked as leaked from
+the dashboard, and `"session_revoked"` when the dashboard session it was made,
+retargeted or turned back on from was signed out as leaked; none of these three
+comes back on its own, and an owner or member enables it again with an update.
+No field names who last turned it back on, so `created_by` can be someone still
+in good standing. An update sends only what you name; `events=[]` or
 `computers=[]` clears that filter back to everything, and naming nothing is
 refused rather than sent. `client.webhooks.test(hook.id)` queues one signed
 delivery of a synthetic `webhook.test` event through the ordinary path, and the
@@ -4286,21 +4312,34 @@ read cancels its transport request.
 ### Audit log
 
 `client.account.audit_log` reads the account's audit log: who did what on the
-account, newest first, for as many days as `retention_days` says (90).
-Sign-ins, members, API keys and OAuth apps, secrets, workspaces, webhooks,
-public URLs, computer lifecycle, snapshots, schedules, plan changes, account
-policy changes, an account closure being requested, cancelled or started
+account, newest first, for as many days as `retention_days` says (90). Sign-ins,
+a member's password and two-factor changes (`password.*`, `two_factor.*`),
+members, API keys and OAuth apps, SSH keys, desktop credentials reissued after a
+leak (`desktop_credentials.rotated`), secrets, workspaces, webhooks, public
+URLs, computer lifecycle, snapshots, schedules, plan changes, account policy
+changes, an account closure being requested, cancelled or started
 (`account.closure_requested`, `account.closure_cancelled`,
-`account.closure_started`), artifacts and retained results the platform
-removed early from a full store (`result.evicted`), and every action Mandala
-staff take on the account. An entry for something a person did names them (id
-and email at the time), how they authenticated, their role and the address it
-came from. An entry the platform wrote on its own, such as `result.evicted` or
-`account.closure_started`, names no person: its `actor.type` is `system`,
-`actor.id` says which part of the platform it was, and `actor.email` is
-`None`. Every entry carries the result, and the target when there is one.
-Entries never hold content; what a computer was asked to do interactively is
-in its activity history.
+`account.closure_started`), artifacts and retained results the platform removed
+early from a full store (`result.evicted`), what else the platform did on its
+own, such as suspending or stopping a computer because the account was over its
+plan, had no plan or ran out of credit (`computer.suspended_over_plan`,
+`computer.stopped_no_plan`, `computer.suspended_out_of_credit`), and every
+action Mandala staff take on the account, except viewing the small screen
+thumbnails in their list of computers.
+
+An entry for something a person did names them (id and email at the time), how
+they authenticated and their role. The address it came from (`actor.ip`) is
+recorded, when it was known, only on the account they were working in: a change
+that is also written to their other accounts, such as a password change, has
+`None` there (an older entry may have one), and `password.reset` always has
+`None`. An entry for something Mandala staff did from their console has a stable
+`op_…` label as `actor.id`, and its `actor.email` and `actor.ip` are `None`. An
+entry the platform wrote on its own, such as `result.evicted`,
+`computer.suspended_over_plan` or `account.closure_started`, names no person:
+its `actor.type` is `system`, `actor.id` says which part of the platform it was,
+and `actor.email` and `actor.ip` are `None`. Every entry carries the result, and
+the target when there is one. Entries never hold content; what a computer was
+asked to do interactively is in its activity history.
 
 Owners only, with an account-wide credential: a member, a viewer, or a key
 confined to a workspace or to computers is refused with
@@ -4330,16 +4369,19 @@ Filters are `since`/`until` (or `from_`/`to`: an aware `datetime`, an RFC 3339
 timestamp with a zone, a `date`, or a `YYYY-MM-DD` string), `actor` (a user id,
 email, key id or staff `op_…` label), `action` (exact, or a prefix ending in
 `.*`) and `target`; `limit` is 1 to 200 (default 50). A cursor belongs to the
-filters it came back with, so send the same ones with it. Read `complete`
-before relying on an absence: when it is `False`, `gaps` says when entries are
-known to be missing. Each gap's `reason` is `store-unavailable` (entries could
-not be written when they happened; ones still waiting are written later and the
-gap goes away, so a gap that stays means they will never appear),
+filters it came back with, so send the same ones with it. Read `complete` before
+relying on an absence: when it is `False`, `gaps` says when entries are known to
+be missing. Each gap's `reason` is `store-unavailable` (entries could not be
+written when they happened; ones still waiting are written later and the gap
+goes away, so a gap that stays means they will never appear),
 `row-limit-refused` (the oldest refused entries were removed because the account
-passed its ceiling) or `row-limit` (the oldest other entries were removed). At
-most the 20 most recently ended gaps are listed, plus one for entries still
-waiting to be written; when 20 are listed there may be others, so ask again with
-a narrower `from_`/`to` and skip gaps already seen.
+passed its ceiling), `row-limit-sign-ins` or `row-limit-switches` (no refused
+entry was left to remove, so the oldest sign-ins or account switches were
+removed) or `row-limit` (none of those was left either, so the oldest other
+entries were removed; an older `row-limit` gap can include sign-ins). Treat the
+set as open. At most the 20 most recently ended gaps are listed, plus one for
+entries still waiting to be written; when 20 are listed there may be others, so
+ask again with a narrower `from_`/`to` and skip gaps already seen.
 
 `export()` takes the same filters and answers an `AuditLogExport` of up to
 10,000 entries as CSV (the default) or JSON Lines (`format="jsonl"`): the
@@ -4439,13 +4481,23 @@ if policy.pending:
 |---|---|
 | `disable_agent` | Every built-in agent path is refused (`PermissionDeniedError`, `code` `AGENT_DISABLED_BY_POLICY`) before anything is sent to a model provider. A run already going stops at its next model call. |
 | `disable_snapshot_schedules` | Setting a snapshot schedule is refused (`SNAPSHOT_SCHEDULES_DISABLED_BY_POLICY`), and the schedules already set take no snapshot. Manual snapshots still work, and a schedule can still be deleted. |
-| `require_mfa` | Anyone on the account without two-factor authentication is refused by every credential of theirs (`MFA_REQUIRED`) until they set it up in the dashboard, under Settings, Security. |
+| `require_mfa` | Anyone on the account without two-factor authentication is refused by every credential of theirs (`MFA_REQUIRED`), and their SSH keys are refused on the account's computers, until they set it up in the dashboard, under Settings, Security. Turning it on can end every saved desktop URL: see below. |
 
 Any role can read the switches, so a member whose call was refused can see
 why. `locked_by_operator` lists the switches Mandala set, which only Mandala
 support can turn off. `pending` names a switch the hosts have not all
 confirmed yet, with how many have not; today only `disable_snapshot_schedules`
 can be there, after it is turned on or off.
+
+Turning `require_mfa` on while anyone on the account has no two-factor
+authentication reissues the desktop credentials (`vnc.token` and
+`vnc.view_token`) of every computer on the account. Saved desktop and terminal
+URLs and every `embed_url` you have published stop working at once, and a
+desktop or terminal already open closes when its computer is reissued. Read each
+computer again for fresh ones. Guest tokens already issued end too, and no new
+one is issued for ten minutes. The same happens later, while the switch is on,
+if somebody on the account turns theirs off or has it removed. Nothing is
+reissued when everyone already has it.
 
 `update_policy()` sends only the switches you name. Naming none, or a value
 that is not a real `bool`, is a `ValueError` before anything is sent. It is for
@@ -4486,6 +4538,9 @@ with Client() as client:
     revoked = client.api_keys.revoke(ci.id)
     for hook in revoked.webhooks or []:  # made through that key, and still sending
         client.webhooks.update(hook.id, enabled=False)
+    for u in revoked.public_urls or []:  # made or changed through that key, and still served
+        # or client.public_urls.delete(u.computer_id, u.id)
+        client.public_urls.update(u.computer_id, u.id, access="private")
 
     agent = client.api_keys.create(  # the shape for a key handed to an agent
         name="agent", expires_in_hours=24, computer_ids=["vm-0123456789ab"]
@@ -4523,6 +4578,19 @@ has the permission — asking for one is refused, so the SDK has no argument for
 through a key are removed when it is revoked. The plain keys it minted DO keep
 working after it is revoked: find them by `minted_by_key_id` and revoke them too
 (the dashboard can do this in one step).
+
+Webhook subscriptions and public URLs made through the key are left as they are;
+the answer lists them in `webhooks` and `public_urls` (`None` when the answer
+did not say).
+
+Revoking a key also stops two things its answer does not list. Guest tokens end
+at once on every computer the key could reach, and none is issued there for ten
+minutes. Agent schedules that act as the key (it created them, or last changed
+them) pause with `paused_reason` `credential`, until you `resume` them with
+another key, which they then act as. To rotate a key without pausing them,
+change each schedule with the new key first, for example
+`client.agent_schedules.update(s.id, prompt=s.prompt)`, and then revoke the old
+one. The new key must not expire or be limited to computers.
 
 Reach follows the key: its holder's own keys only (anybody else's answers like
 an id that does not exist, `NotFoundError`), and a key confined to a workspace
@@ -5360,22 +5428,27 @@ length in `size`, which is the whole point of the status: you asked about a file
 whose length you did not know, and the number comes back with the refusal
 instead of behind another request. See [Files](#files).
 
-`APIError.retry_after` carries a valid `Retry-After` header in seconds, including
-on `RateLimitError` and template preparation refusals. It is `None` when that
-metadata is absent or malformed; a delay alone does not make an operation safe to
-retry. A `RateLimitError` the platform's edge answered before the request reached
-the API (too many requests or connections from one address or, from inside a
-computer, from all the computers on its host together) has no `Retry-After`, no
-`RateLimit-*` headers, no JSON body and no request id, so `retry_after` is
-`None`: nothing was done, and the remedy is to back off yourself, doubling the
-wait between retries. Every route on this surface is metered, including ones that
-go on to answer 404 — the meter runs before the routing does — so a burst of
-anything counts against the same budget. The budget is counted in cost units, not
-requests: a plain read costs 1, a listing or a call into a computer (`exec()`,
-`screenshot()`, input) 5, a power change or file transfer 10, `usage.read()` or
-`credits.read()` 25, a snapshot 50, and a create, clone, restore, move, template
-build or agent start 100. One API key gets half of the account's budget, and
-`limit` and `remaining` are in these units.
+`APIError.retry_after` carries a valid `Retry-After` header in seconds,
+including on `RateLimitError` and template preparation refusals. It is `None`
+when that metadata is absent or malformed; a delay alone does not make an
+operation safe to retry. A `RateLimitError` the platform's edge answered before
+the request reached the API (too many requests or connections from one address
+or, from inside a computer, from all the computers on its host together) has no
+`Retry-After`, no `RateLimit-*` headers, no JSON body and no request id, so
+`retry_after` is `None`: nothing was done, and the remedy is to back off
+yourself, doubling the wait between retries. Every route on this surface is
+metered, including ones that go on to answer 404 — the meter runs before the
+routing does — so a burst of anything counts against the same budget. The budget
+is counted in cost units, not requests: a plain read costs 1, a listing or a
+call into a computer (`exec()`, `screenshot()`, input) 5, a power change, a file
+transfer or `account.read()` 10, a snapshot 50, and a create, clone, restore,
+move, template build or agent start 100. These cost 25: `usage.read()` and
+`credits.read()`, reading or exporting the audit log, creating or updating a
+public URL, creating or revoking an API key, creating or updating an agent
+schedule (`pause()` and `resume()` are updates), setting or clearing a
+computer's snapshot schedule, and creating, updating, rotating or testing a
+webhook. One API key gets half of the account's budget, and `limit` and
+`remaining` are in these units.
 
 `UnavailableError` is not only about listings. Every route on this surface ends
 at a hypervisor, so any call naming a computer on a host that cannot be reached
@@ -5753,13 +5826,14 @@ mandala-py secrets rm OPENAI_API_KEY
 
 `whoami` prints who the credential is. `api-keys list | create | revoke` manage
 the holder's keys and need the calling key to be allowed to manage keys, which
-only a dashboard session turns on (Settings → Credentials → API keys → the
-key's menu → **Allow managing keys**); without it the platform's own sentence
-is printed, which says where to allow it (`--json`: `code`
-`permission_denied`, `status` 403). `create` prints only the new key on stdout,
-so `KEY=$(mandala-py api-keys create --name ci)` captures it, and says what it
-made on stderr; `--json` prints the platform's object with the key under `raw`.
-It is shown once.
+only a dashboard session turns on (Settings → Credentials → API keys → the key's
+menu → **Allow managing keys**); without it the platform's own sentence is
+printed, which says where to allow it (`--json`: `code` `permission_denied`,
+`status` 403). `create` prints only the new key on stdout, so
+`KEY=$(mandala-py api-keys create --name ci)` captures it, and says what it made
+on stderr; `--json` prints the platform's object with the key under `raw`. It is
+shown once. `revoke` names on stderr the webhooks made through the key that
+still deliver and the public URLs still open; `--json` carries both lists.
 
 `workspaces list` prints the workspaces the key reaches, with the ids that
 `secrets --workspace` and `api-keys create --workspace` take; `workspaces get
@@ -6103,10 +6177,39 @@ the setting and `mandala-py guest-token dev off` (or `on`) switches it.
 A guest token may not run a command (`exec`), send input, or write a file or an
 upload to the computer, nor open a browser connection or change the computer's
 SSH setting: those calls raise `PermissionDeniedError` (403), so use an API key
-for them. Besides expiring, and being revoked when the setting is turned off, a
-token ends early when an API key or connected app that could reach the computer
-is revoked or the key expires, and no new one is issued there for ten minutes
-after.
+for them.
+
+A token ends:
+
+- when it expires, after one hour, or when the setting is turned off;
+- when an API key or connected app that could reach the computer is revoked, or
+  the key expires;
+- when an SSH key that could log in to the computer is removed;
+- when anyone on the account is removed, suspended, has their role changed, or is
+  held by the account's required two-factor authentication;
+- when a leaked credential is revoked with rotation (none is issued until that
+  has run);
+- when support access opens, or a control share of the computer is made (none is
+  issued while either lasts, or for ten minutes after);
+- when the computer is deleted, lost or moved to another workspace;
+- when 16 newer tokens have been issued to the same computer, which keeps at most
+  16 unexpired ones.
+
+After a key, connected app, SSH key or member change, no new token is issued for
+ten minutes.
+
+A token that has ended raises `AuthenticationError` (401, `reason` `"revoked"`).
+Fetch a new one with both `Mandala-Metadata: true` and
+`Mandala-Metadata-Refresh: true`: without the second header the same dead token
+may be answered for a few minutes. Refresh only after a 401, since each refresh
+counts toward the 16. While no token may be issued the token address answers 403
+with no `reason` (`"disabled"` means the setting is off): wait and try again,
+for up to about ten minutes after a key or member change.
+
+Guest tokens do not work on macOS computers: nothing answers `token_url` there
+and a connection to it times out. The setting still reads `enabled=True` by
+default and can be switched, but has no effect. Use an API key limited to that
+computer (`computer_ids`) instead.
 
 A computer may hold at most 32 connections open to the API and open 10 new ones a
 second (bursts of up to 50), and connections to public URLs count toward both. One

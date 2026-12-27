@@ -9,6 +9,13 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+### Added
+
+- `api_keys.revoke()` answers `public_urls`, the public URLs made or changed
+  through the revoked key, which the revoke leaves open;
+  `mandala-py api-keys revoke` names the ones still public and includes the
+  list in `--json`.
+
 ### Fixed
 
 - `suspend_not_started(err)` is `True` for the 507 `insufficient_storage` a
@@ -83,6 +90,53 @@ This is the summary you read to decide whether to upgrade.
 - Documentation for `wait_until_built()`: it waits for any computer that reads
   `building`, which includes a macOS computer that is booting. It was said to
   return at once for anything but a clone.
+- `mandala-py guest-token` on a macOS computer says that the setting has no
+  effect there, instead of telling you to fetch a token from an address that
+  never answers. The docstrings and README say the same, list every way a guest
+  token ends early (such as an SSH key being removed or a member's role
+  changing), and say to fetch again with `Mandala-Metadata-Refresh: true` after
+  a 401. The `ssh_keys.remove()` docstring says that removing a key ends the
+  guest tokens of the computers it could log in to.
+- The `api_keys.revoke()` docstring (sync and async) and the README say that
+  revoking a key also ends guest tokens on the computers it could reach, with
+  none issued there for ten minutes, and pauses the agent schedules that act as
+  it, and how to rotate a key without pausing them.
+- The docstring of `VncConnect` and the README say when desktop credentials are
+  reissued: not only on a restart, but on a workspace move and, on every
+  computer of the account, on membership, suspension, leaked-credential, seat
+  and required two-factor changes. They used to say only that both end when the
+  computer restarts.
+- Documentation for `vnc.url`, `vnc.view_url` and `vnc.embed_url`: how many
+  desktop connections a computer and an account can have open at once, and the
+  409 that refuses one past the limit.
+- Documentation for `account.update_policy(require_mfa=True)`: while anyone on
+  the account has no two-factor authentication it reissues the desktop
+  credentials of every computer, so saved desktop URLs and published
+  `embed_url`s stop working, and the SSH keys of people without it are refused.
+- Documentation for `SshAccess`: `key_count` counts the keys of people who have
+  not set up two-factor authentication on an account that requires it, although
+  those keys cannot log in. `keys_pushed` is the keys that can log in, and it
+  is lower than `key_count` in that case as well as past 200 keys.
+- Audit-log gaps: `AuditGap.reason` and the README describe
+  `row-limit-sign-ins` and `row-limit-switches`, and say that `row-limit` now
+  means other entries were removed once no refused entry, sign-in or account
+  switch was left to remove.
+- Documentation for `AuditEntry.target`: most entries about the account as a
+  whole carry the account's own id (`acc-…`), not `None`. `None` means the
+  entry names no one thing, such as a sign-in, an audit log export or an early
+  removal of stored results.
+- Documentation for the audit log: it also covers password and two-factor
+  changes, SSH keys, reissued desktop credentials and what the platform did on
+  its own, and `actor.ip` is `None` when the address was not known and on
+  accounts other than the one the person was working in.
+- Documentation: a webhook subscription is also disabled (`creator_removed`,
+  `key_revoked`) when the person or key that last turned it back on is removed,
+  made a viewer or revoked as leaked, not only the one in `created_by`. No
+  field names that person or key.
+- The rate-limit costs in the README and in the `RateLimitError` docstring name
+  every call that costs 25 units (the audit log, and writes to public URLs, API
+  keys, agent schedules, snapshot schedules and webhooks), and `account.read()`
+  at 10. They named only `usage.read()` and `credits.read()` at 25.
 
 ## [0.37.0] - 2026-12-23
 

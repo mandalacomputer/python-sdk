@@ -3785,9 +3785,18 @@ class Computer(ComputerFields):
         file or an upload to the computer, nor open a browser connection or
         change the computer's SSH setting: those calls raise
         :class:`~mandala_computer.PermissionDeniedError` (403), so use an API
-        key for them. Besides expiring, a token ends early when an API key or
-        connected app that could reach the computer is revoked or the key
-        expires, and no new one is issued there for ten minutes after.
+        key for them.
+
+        Besides expiring, a token can end early, for example when an API key,
+        connected app or SSH key that could reach the computer is revoked or
+        removed, or when a member of the account is removed, suspended or has
+        their role changed, and then no new one is issued for ten minutes;
+        :class:`~mandala_computer.GuestTokenSetting` lists every case.
+
+        On a macOS computer this still answers, with ``enabled`` ``True`` by
+        default, but its programs cannot fetch a token: a connection to
+        ``token_url`` times out. Use an API key limited to that computer
+        (``computer_ids``) there.
         """
         path = _api.computer_guest_token(self.id)
         data = self._t.json_object("GET", path)
@@ -3800,8 +3809,9 @@ class Computer(ComputerFields):
         the computer fetching guest tokens and revokes every one it holds at
         once: they are refused (401) from their next request, and
         :attr:`~mandala_computer.GuestTokenSettingChange.revoked` says how many
-        there were. ``True`` lets it fetch them again. ``enabled`` must be a
-        real ``bool``.
+        there were. ``True`` lets it fetch them again. On a macOS computer the
+        setting is saved but has no effect, since its programs cannot fetch a
+        guest token. ``enabled`` must be a real ``bool``.
         """
         body = _api.guest_token_body(enabled)
         path = _api.computer_guest_token(self.id)

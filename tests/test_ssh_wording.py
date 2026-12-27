@@ -28,6 +28,11 @@ def test_remove_says_sessions_opened_with_the_key_are_closed() -> None:
         )
 
 
+def test_remove_says_it_ends_guest_tokens() -> None:
+    for remove in (SshKeys.remove, AsyncSshKeys.remove):
+        assert "Guest tokens end at once on every computer the key could log in to" in _doc(remove)
+
+
 def test_set_ssh_access_names_the_keys_that_do_not_log_in() -> None:
     for method in (Computer.set_ssh_access, AsyncComputer.set_ssh_access):
         doc = _doc(method)
@@ -55,4 +60,7 @@ def test_key_count_says_which_keys_are_counted() -> None:
     assert "every key of every owner and member" not in flat
     assert "less keys bound to another account and those of people whose" in flat
     assert "sign-in or seat is suspended; none while the account is suspended" in flat
-    assert "two-factor" not in flat
+    assert "How many keys may log in" not in flat
+    assert "has not set it up are still counted here, but they cannot log in" in flat
+    assert "only these can log in" in flat
+    assert "in two cases" in flat

@@ -899,12 +899,17 @@ class RateLimitError(APIError):
     Every route on this surface is metered, including the ones that go on to
     answer 404 — the meter runs before the allowlist, the role gate and the
     forward, so a burst of anything counts against the same budget. The budget
-    is counted in cost units, not requests: a plain read costs 1, a listing or a
-    call into a computer (``exec()``, ``screenshot()``, input) 5, a power change
-    or file transfer 10, ``usage.read()`` or ``credits.read()`` 25, a snapshot
-    50, and a create, clone, restore, move, template build or agent start 100.
-    One API key gets half of the account's budget, and :attr:`limit` and
-    :attr:`remaining` are in these units.
+    is counted in cost units, not requests: a plain read costs 1, a listing or
+    a call into a computer (``exec()``, ``screenshot()``, input) 5, a power
+    change, a file transfer or ``account.read()`` 10, a snapshot 50, and a
+    create, clone, restore, move, template build or agent start 100. These cost
+    25: ``usage.read()`` and ``credits.read()``, reading or exporting the audit
+    log, creating or updating a public URL, creating or revoking an API key,
+    creating or updating an agent schedule (``pause()`` and ``resume()`` are
+    updates), setting or clearing a computer's snapshot schedule, and creating,
+    updating, rotating or testing a webhook. One API key gets half of the
+    account's budget, and :attr:`limit` and :attr:`remaining` are in these
+    units.
 
     Its own class rather than a bare :class:`APIError` because the remedy is to
     slow the request cadence:
