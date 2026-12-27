@@ -102,6 +102,7 @@ __all__ = [
     "PublishedTemplate",
     "Retention",
     "RetiredTemplates",
+    "RevokedKeyPublicUrl",
     "RevokedKeyWebhook",
     "Schedule",
     "ScreenshotInfo",
@@ -822,13 +823,39 @@ class VncConnect:
 
     Both are scoped to a single computer, and neither is the account API key —
     which is every computer on the account, forever, and must never reach a
-    browser. Both end when the computer restarts.
+    browser.
+
+    Neither expires on a timer, but both are reissued. On this computer, a
+    restart or a move to another workspace reissues both (a stop and a start do
+    not). On every computer of the account, both are reissued when anyone is
+    removed from the account or lowered to viewer, when the account or someone
+    on it is suspended, when a credential is revoked as leaked with its desktop
+    links, when two-factor authentication becomes required while someone on the
+    account has none, and when someone on an account that requires it turns
+    theirs off or has it removed. Losing seats reissues both when a member or
+    owner loses a seat, and only ``view_token`` when only viewers do. After a
+    reissue the old credential is refused for new connections, and the
+    computer's open desktop, terminal and event sockets are closed. So an embed
+    can stop working with no restart: do not cache these values. Read the
+    computer again (:meth:`Computer.refresh`, or ``computers.get``) for fresh
+    ones.
+
+    At most 16 desktop connections can be open to one computer at once, and at
+    most 12 of them may be watch-only (:attr:`view_url` and :attr:`embed_url`)
+    or through a share link. Across all of one account's computers on the same
+    server the limits are 48 and 40, and a busy server can allow fewer. They
+    count against the account that owns the computer, whoever is connected. A
+    connection past a limit is refused with a 409 on the WebSocket upgrade,
+    with no ``reason``: retrying does not help until an open connection closes.
+    These limits do not apply to a macOS computer.
     """
 
     #: Websocket URL carrying ``token``. Full control. Empty for a viewer-role
     #: caller, who is given only the watch-only view.
     url: str
-    #: Websocket URL carrying ``view_token``. Watch only.
+    #: Websocket URL carrying ``view_token``. Watch only. At most 12 watch-only
+    #: or shared connections can be open to one computer at once (not on macOS);
+    #: see the class docstring.
     view_url: str
     #: The credential inside :attr:`url`, for building your own noVNC URL.
     #: Empty for a viewer-role caller, who is given only the watch-only view.
@@ -838,7 +865,9 @@ class VncConnect:
     #: The platform's hosted viewer, watch-only, for an ``<iframe>``. The
     #: credential is in the URL fragment, which browsers never send to a server —
     #: so it stays out of access logs and out of ``Referer`` on everything the
-    #: page then loads.
+    #: page then loads. Each viewer holds one of the computer's 12 watch-only
+    #: connections, so an embed with more viewers than that turns the rest away
+    #: (not on macOS); see the class docstring.
     embed_url: str
     #: Websocket URL opening an interactive terminal — a PTY in the guest,
     #: carried on the same controlling credential as :attr:`url`, so treat it
@@ -977,8 +1006,8 @@ class VncConnect:
         """Deliberately hand-written, and lossy.
 
         The generated one printed both tokens and the three URLs carrying them.
-        These credentials have no expiry — they last until the computer restarts
-        or somebody rotates them — and ``token`` is root-equivalent on that
+        These credentials have no expiry — they last until the platform reissues
+        them (see the class docstring) — and ``token`` is root-equivalent on that
         machine, so a single log line or traceback rendering this object hands
         over the desktop for as long as it runs. Everything a repr is actually
         for survives: which computer this is, and whether each field is set.
@@ -3712,10 +3741,10 @@ class Webhook:
     computers: builtins.list[str]
     #: Whether deliveries are made. Set ``False`` by the platform when an
     #: endpoint has failed for a day, when the account moves to a plan
-    #: without webhooks, or when the person or key that created it loses
-    #: access — see :attr:`disabled_reason`. Back to ``True`` by you
-    #: with an update, which starts fresh, or, for ``"plan"``, by the platform
-    #: when you choose a plan that includes webhooks.
+    #: without webhooks, or when the person or key that created it, or last
+    #: turned it back on, loses access — see :attr:`disabled_reason`. Back to
+    #: ``True`` by you with an update, which starts fresh, or, for ``"plan"``,
+    #: by the platform when you choose a plan that includes webhooks.
     #:
     #: ``True`` is not a promise of delivery while the person who created the
     #: subscription, or who last turned it back on, is suspended or has lost
@@ -3731,11 +3760,12 @@ class Webhook:
     #: ``"plan"`` subscription is enabled again, oldest first, as many as the
     #: plan allows, when the account chooses a plan that includes webhooks;
     #: until then ``enabled=True`` is refused (402). ``"creator_removed"`` when
-    #: the person behind :attr:`created_by` was removed from the account, left
-    #: it, or was made a viewer; ``"key_revoked"`` when the API key in
-    #: :attr:`created_by` was revoked as leaked from the dashboard, or was the
-    #: key of a connected (OAuth) app whose grant was revoked because its
-    #: refresh token was used twice; ``"session_revoked"`` when the dashboard
+    #: the person behind :attr:`created_by`, or the person who last turned it
+    #: back on, was removed from the account, left it, or was made a viewer;
+    #: ``"key_revoked"`` when the API key it was made, retargeted or last turned
+    #: back on through was revoked as leaked from the dashboard, or was the key
+    #: of a connected (OAuth) app whose grant was revoked because its refresh
+    #: token was used twice; ``"session_revoked"`` when the dashboard
     #: session it was made, retargeted or turned back on from was signed out
     #: as leaked; ``"pre_verification"`` when it was made, retargeted or turned
     #: back on before that person's email was verified, and the first proof of
@@ -3776,8 +3806,9 @@ class Webhook:
     last_error: WebhookLastError | None = field(default=None, kw_only=True)
     #: Who created it, or last changed its :attr:`url`: the email of a person
     #: signed in to the dashboard, or ``apikey:`` and the ``key-`` id of the
-    #: API key used. This is whose removal, demotion to viewer or leaked key
-    #: disables it (:attr:`disabled_reason`); a leaked dashboard session it was
+    #: API key used. Their removal, demotion to viewer or leaked key disables it
+    #: (:attr:`disabled_reason`), and so does that of whoever last turned it back
+    #: on with an update, whom no field names; a leaked dashboard session it was
     #: made, retargeted or turned back on from disables it too
     #: (``"session_revoked"``). ``None`` to a workspace-scoped
     #: key when it was a person, and from a platform that does not report it.
@@ -4090,13 +4121,19 @@ class SshAccess:
     #: The computer's host has yet to receive the current setting and key list.
     #: It is sent again automatically, and a connection attempt sends it first.
     pending: bool
-    #: How many keys may log in: the keys of the account's active owners and
-    #: members, less keys bound to another account and those of people whose
+    #: How many keys the account has for this computer: the keys of its active
+    #: owners and members, less keys bound to another account and those of people whose
     #: sign-in or seat is suspended; none while the account is suspended.
-    #: ``0`` while SSH is off.
+    #: While the account requires two-factor authentication, the keys of a
+    #: person who has not set it up are still counted here, but they cannot log
+    #: in and are not in :attr:`keys_pushed`. ``0`` while SSH is off.
     key_count: int
-    #: How many of those the computer is given. Fewer than :attr:`key_count`
-    #: only when the account holds more keys than one computer accepts.
+    #: How many of those the computer is given; only these can log in. Lower
+    #: than :attr:`key_count` in two cases. While the account requires
+    #: two-factor authentication, the keys of a person who has not set it up are
+    #: left out until they do. And when more than 200 keys remain, the most one
+    #: computer accepts, the keys of the members who joined most recently, and
+    #: each person's newest keys, are left out.
     keys_pushed: int
     #: Set when the computer's host refused the current setting, and always for a
     #: macOS computer, which does not support SSH. ``None`` otherwise.
@@ -4144,20 +4181,41 @@ class GuestTokenSetting:
     upload to the computer, nor open a browser connection or change the
     computer's SSH setting: those are a
     :class:`~mandala_computer.PermissionDeniedError` (403); use an API key for
-    them. It ends early when an API key or connected app that could reach the
-    computer is revoked or the key expires, and no new one is issued there for
-    ten minutes after.
+    them.
+
+    It ends early when an API key or connected app that could reach the
+    computer is revoked or the key expires, when an SSH key that could log in
+    to it is removed, or when anyone on the account is removed, suspended, has
+    their role changed or is held by required two-factor authentication; no new
+    one is issued for ten minutes after any of these. It also ends when a
+    leaked credential is revoked with rotation (none is issued until that has
+    run), when support access opens or a control share of the computer is made
+    (none is issued while either lasts, or for ten minutes after), when the
+    computer is deleted, lost or moved to another workspace, when the setting
+    is turned off, and when 16 newer tokens have been issued to the same
+    computer.
+
+    After a 401, a program fetches again with
+    ``Mandala-Metadata-Refresh: true`` as well; without it the same dead token
+    may be answered for a few minutes.
+
+    Not on a macOS computer: nothing answers :attr:`token_url` there and a
+    connection to it times out. The setting still reads ``enabled=True`` by
+    default but has no effect. Use an API key limited to that computer
+    (``computer_ids``) instead.
 
     Read strictly: an answer whose ``enabled`` is not a boolean raises
     :class:`~mandala_computer.MandalaError` rather than reading as off, since
     the setting is what a caller checks after turning it off.
     """
 
-    #: Whether programs on the computer may fetch a guest token.
+    #: Whether programs on the computer may fetch a guest token. No effect on a
+    #: macOS computer, whose programs cannot fetch one.
     enabled: bool
     #: How many unexpired guest tokens the computer holds.
     active_tokens: int
     #: Where a program on the computer fetches one, with ``Mandala-Metadata: true``.
+    #: Nothing answers it on a macOS computer.
     token_url: str
     raw: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
@@ -4182,11 +4240,13 @@ class GuestTokenSettingChange:
     are refused (401) from their next request.
     """
 
-    #: Whether programs on the computer may fetch a guest token.
+    #: Whether programs on the computer may fetch a guest token. No effect on a
+    #: macOS computer, whose programs cannot fetch one.
     enabled: bool
     #: How many unexpired guest tokens the computer holds.
     active_tokens: int
     #: Where a program on the computer fetches one, with ``Mandala-Metadata: true``.
+    #: Nothing answers it on a macOS computer.
     token_url: str
     #: How many tokens turning it off revoked; ``0`` otherwise.
     revoked: int
@@ -5678,13 +5738,36 @@ class RevokedKeyWebhook:
 
 
 @dataclass(frozen=True)
+class RevokedKeyPublicUrl:
+    """A public URL made through a key that was just revoked, or that the key
+    last made public or moved to another port: one row of
+    :attr:`ApiKeyRevoked.public_urls`."""
+
+    #: The public URL, as ``client.public_urls.list`` lists it.
+    id: str
+    #: The computer it opens.
+    computer_id: str
+    #: The address it answers on.
+    url: str
+    #: The port on the computer it leads to.
+    port: int
+    #: ``"public"`` or ``"private"``. The revoke does not change it.
+    access: str
+    raw: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)
+
+
+@dataclass(frozen=True)
 class ApiKeyRevoked:
     """What :meth:`~mandala_computer.ApiKeys.revoke` answers: the key is
-    revoked, and these are the webhook subscriptions made through it.
+    revoked, and these are the webhook subscriptions and public URLs made
+    through it.
 
-    THE REVOKE LEAVES THOSE SUBSCRIPTIONS SENDING. Disable or delete any you
-    no longer want with :meth:`~mandala_computer.Webhooks.update` or
-    :meth:`~mandala_computer.Webhooks.delete`.
+    THE REVOKE LEAVES BOTH AS THEY ARE: the subscriptions keep sending and the
+    URLs keep serving. Disable or delete a subscription you no longer want with
+    :meth:`~mandala_computer.Webhooks.update` or
+    :meth:`~mandala_computer.Webhooks.delete`. Make a URL private with
+    ``client.public_urls.update(computer_id, url_id, access="private")`` or
+    remove it with ``client.public_urls.delete(computer_id, url_id)``.
     """
 
     #: The subscriptions on this account that were made, or turned back on,
@@ -5695,11 +5778,18 @@ class ApiKeyRevoked:
     #: account's webhooks to check. The key is revoked either way.
     webhooks: builtins.list[RevokedKeyWebhook] | None
     raw: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)
+    #: The public URLs on this account that were made through the revoked key, or
+    #: that it last made public or moved to another port, oldest first; for a
+    #: workspace-scoped key, only those in its workspace. Private ones are listed
+    #: too. Empty when there are none. ``None`` when the answer did not say,
+    #: which is NOT the same as none: list the computers' public URLs to check.
+    #: The key is revoked either way.
+    public_urls: builtins.list[RevokedKeyPublicUrl] | None = field(default=None, kw_only=True)
 
     @classmethod
     def from_api(cls, data: Any) -> ApiKeyRevoked:
         """Never raises: the revoke has already happened by the time this is
-        read, so an answer it cannot read is reported as ``webhooks=None``
+        read, so a list it cannot read is reported as ``None`` for that list
         rather than as a failed revoke."""
         raw = dict(data) if isinstance(data, Mapping) else {}
         rows = raw.get("webhooks")
@@ -5720,7 +5810,28 @@ class ApiKeyRevoked:
                 )
                 for r in rows
             ]
-        return cls(webhooks=webhooks, raw=raw)
+        rows = raw.get("public_urls")
+        public_urls: builtins.list[RevokedKeyPublicUrl] | None = None
+        if isinstance(rows, builtins.list) and all(
+            isinstance(r, Mapping)
+            and all(isinstance(r.get(k), str) and r.get(k) for k in ("id", "computer_id", "url"))
+            and isinstance(r.get("port"), int)
+            and not isinstance(r.get("port"), bool)
+            and r.get("access") in ("public", "private")
+            for r in rows
+        ):
+            public_urls = [
+                RevokedKeyPublicUrl(
+                    id=str.__str__(r["id"]),
+                    computer_id=str.__str__(r["computer_id"]),
+                    url=str.__str__(r["url"]),
+                    port=r["port"],
+                    access=r["access"],
+                    raw=dict(r),
+                )
+                for r in rows
+            ]
+        return cls(webhooks=webhooks, raw=raw, public_urls=public_urls)
 
 
 @dataclass(frozen=True)
@@ -6505,7 +6616,11 @@ class AccountPolicy:
     disable_snapshot_schedules: bool
     #: Whether two-factor authentication is required of everyone on the
     #: account: a person without it is refused by every credential of theirs,
-    #: with ``code`` ``MFA_REQUIRED``, until they set it up.
+    #: with ``code`` ``MFA_REQUIRED``, and their SSH keys are refused on the
+    #: account's computers, until they set it up. Turning it on while anyone has
+    #: none, or somebody losing theirs while it is on, reissues the desktop
+    #: credentials of every computer on the account: see
+    #: :meth:`~mandala_computer.Account.update_policy`.
     require_mfa: bool
     #: The switches Mandala set, which only Mandala support can turn off. An
     #: owner turning one of them off is refused with ``POLICY_LOCKED``.
@@ -6577,7 +6692,9 @@ class AuditActor:
     #: The ``op_…`` label of the staff member behind an operator action or a
     #: support session.
     operator: str | None
-    #: The address the request came from, when it was known.
+    #: The address the request came from, when it was known. ``None`` on an
+    #: account other than the one the person was working in, and for staff and
+    #: the platform.
     ip: str | None
 
     @classmethod
@@ -6610,9 +6727,14 @@ class AuditEntry:
     #: ``member.role_changed``, ``api_key.revoked``, ``result.evicted``. An
     #: open set.
     action: str
-    #: What it was done to (a computer, snapshot, key, secret, workspace or
-    #: member id or address, or the name of a policy switch), or ``None`` when
-    #: the entry is about the account as a whole.
+    #: What it was done to: a computer, snapshot, key, secret, workspace or
+    #: member id or address, or the name of a policy switch. For most entries
+    #: about the account as a whole it is the account's own id (``acc-…``), as
+    #: for ``plan.changed``, ``account.renamed``, ``account.closure_requested``,
+    #: ``desktop_credentials.rotated`` and ``computer.deletion_warned``.
+    #: ``None`` when the entry names no one thing, as for ``result.evicted``,
+    #: ``audit_log.export`` and ``session.signed_in``, or a create that made
+    #: nothing.
     target: str | None
     #: ``ok``, ``refused`` (the platform said no: a role, a plan, a 4xx),
     #: ``failed``, or ``unknown`` (the answer was lost or a fault followed, so
@@ -6655,10 +6777,15 @@ class AuditGap:
     #: time, and the gap then goes away, so a gap that stays means the entries
     #: were given up on and will never appear in the log or the export),
     #: ``row-limit-refused`` (the oldest refused entries were removed because
-    #: the account passed its ceiling; refused entries are removed first) or
+    #: the account passed its ceiling; refused entries are removed first),
+    #: ``row-limit-sign-ins`` and ``row-limit-switches`` (the oldest sign-ins,
+    #: ``session.signed_in``, or account switches, ``session.switched_in``, were
+    #: removed because the account was still over its ceiling with no refused
+    #: entry left to remove; the two are removed together, oldest first) or
     #: ``row-limit`` (the oldest other entries were removed because the account
-    #: was still over its ceiling with no refused entry left to remove). An
-    #: open set.
+    #: was still over its ceiling with none of these left to remove). A
+    #: ``row-limit`` gap recorded before ``row-limit-sign-ins`` existed can
+    #: include sign-ins. An open set.
     reason: str
 
     @classmethod

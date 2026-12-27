@@ -245,6 +245,29 @@ def test_guest_token_off_says_how_many_it_revoked(capsys: pytest.CaptureFixture[
     out = capsys.readouterr().out
     assert "dev: guest tokens off (0 active; revoked 2 tokens)" in out
     assert TOKEN_URL in out
+    assert "macOS" not in out
+
+
+@pytest.mark.parametrize("state", [None, "on"])
+@respx.mock
+def test_guest_token_on_a_mac_says_the_setting_has_no_effect(
+    state: str | None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mac = {**COMPUTERS[0], "os": "macos"}
+    respx.get(f"{BASE}/computers").mock(return_value=httpx.Response(200, json=[mac]))
+    respx.get(f"{BASE}/computers/vm-1").mock(return_value=httpx.Response(200, json=mac))
+    path = f"{BASE}/computers/vm-1/guest-token"
+    answer = {**ON, "revoked": 0}
+    respx.get(path).mock(return_value=httpx.Response(200, json=ON))
+    respx.put(path).mock(return_value=httpx.Response(200, json=answer))
+    argv = ["guest-token", "dev", *([state] if state else [])]
+    assert _cli.main(argv) == 0
+    out = capsys.readouterr().out
+    assert "dev: guest tokens on (2 active)" in out
+    assert "no effect on macOS" in out
+    assert "fetch from inside" not in out and TOKEN_URL not in out
+    assert _cli.main([*argv, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == (answer if state else ON)
 
 
 def test_guest_token_refuses_another_state() -> None:

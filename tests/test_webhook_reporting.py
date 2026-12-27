@@ -206,4 +206,83 @@ def test_cli_revoke_names_the_subscriptions_still_delivering(
         "id": KEY_ID,
         "revoked": True,
         "webhooks": LEFT_ON,
+        "public_urls": None,
     }
+
+
+OPEN_URL = {
+    "id": "pub-1",
+    "computer_id": "vm-1",
+    "url": "https://demo.example.com",
+    "port": 3000,
+    "access": "public",
+}
+PRIVATE_URL = {**OPEN_URL, "id": "pub-2", "url": "https://other.example.com", "access": "private"}
+
+
+@respx.mock
+async def test_revoke_answers_the_public_urls_it_left_as_they_are(client: Any) -> None:
+    respx.delete(f"{BASE}/api-keys/{KEY_ID}").mock(
+        return_value=httpx.Response(200, json={"ok": True, "public_urls": [OPEN_URL, PRIVATE_URL]})
+    )
+    revoked = await resolved(client.api_keys.revoke(KEY_ID))
+    # An answer without the webhooks still gives the URLs.
+    assert revoked.webhooks is None
+    assert revoked.public_urls == [
+        mc.RevokedKeyPublicUrl("pub-1", "vm-1", "https://demo.example.com", 3000, "public"),
+        mc.RevokedKeyPublicUrl("pub-2", "vm-1", "https://other.example.com", 3000, "private"),
+    ]
+
+
+@respx.mock
+async def test_revoke_with_no_public_urls_answers_an_empty_list(client: Any) -> None:
+    respx.delete(f"{BASE}/api-keys/{KEY_ID}").mock(
+        return_value=httpx.Response(200, json={"ok": True, "webhooks": [], "public_urls": []})
+    )
+    assert (await resolved(client.api_keys.revoke(KEY_ID))).public_urls == []
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {},
+        {"public_urls": None},
+        {"public_urls": "pub-1"},
+        {"public_urls": ["pub-1"]},
+        {"public_urls": [{**OPEN_URL, "id": ""}]},
+        {"public_urls": [{**OPEN_URL, "computer_id": None}]},
+        {"public_urls": [{**OPEN_URL, "url": None}]},
+        {"public_urls": [{**OPEN_URL, "port": True}]},
+        {"public_urls": [{**OPEN_URL, "port": "3000"}]},
+        {"public_urls": [OPEN_URL, {**OPEN_URL, "access": "open"}]},
+        {"public_urls": [{**OPEN_URL, "access": ["public"]}]},
+    ],
+)
+@respx.mock
+async def test_unreadable_public_urls_are_none_and_leave_the_webhooks_read(
+    client: Any, answer: dict[str, Any]
+) -> None:
+    respx.delete(f"{BASE}/api-keys/{KEY_ID}").mock(
+        return_value=httpx.Response(200, json={"ok": True, "webhooks": LEFT_ON, **answer})
+    )
+    revoked = await resolved(client.api_keys.revoke(KEY_ID))
+    assert revoked.public_urls is None
+    assert [w.id for w in revoked.webhooks] == [HOOK_ID, "whk-0000000000000002"]
+
+
+@respx.mock
+def test_cli_revoke_names_the_public_urls_still_open(
+    cli_env: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rows = [OPEN_URL, PRIVATE_URL]
+    respx.delete(f"{BASE}/api-keys/{KEY_ID}").mock(
+        return_value=httpx.Response(200, json={"ok": True, "webhooks": [], "public_urls": rows})
+    )
+    assert _cli.main(["api-keys", "revoke", KEY_ID]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == f"revoked {KEY_ID}\n"
+    assert "public URL https://demo.example.com (port 3000 of vm-1)" in captured.err
+    assert "still open to anyone with the link" in captured.err
+    assert "other.example.com" not in captured.err
+    assert _cli.main(["api-keys", "revoke", KEY_ID, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["public_urls"] == rows

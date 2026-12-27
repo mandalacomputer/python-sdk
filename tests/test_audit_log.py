@@ -182,6 +182,12 @@ async def test_an_incomplete_page_carries_its_gaps_and_cursor() -> None:
                 "lost": 12,
                 "reason": "row-limit",
             },
+            {
+                "from": "2026-09-01T00:00:00Z",
+                "to": "2026-09-02T00:00:00Z",
+                "lost": 3,
+                "reason": "row-limit-sign-ins",
+            },
         ],
     }
     result, _ = await call(page(data), False, "list")
@@ -196,6 +202,12 @@ async def test_an_incomplete_page_carries_its_gaps_and_cursor() -> None:
         ),
         mc.AuditGap(
             from_="2026-09-01T00:00:00Z", to="2026-09-02T00:00:00Z", lost=12, reason="row-limit"
+        ),
+        mc.AuditGap(
+            from_="2026-09-01T00:00:00Z",
+            to="2026-09-02T00:00:00Z",
+            lost=3,
+            reason="row-limit-sign-ins",
         ),
     ]
 

@@ -2064,19 +2064,25 @@ class Sizes:
 
 AUDIT_LOG_DOC = """The account's audit log: who did what on the account, newest first.
 
-    Sign-ins, members, API keys and OAuth apps, secrets, workspaces, webhooks,
-    public URLs, computer lifecycle, snapshots, schedules, plan changes, account
-    policy changes, an account closure being requested, cancelled or started
-    (``account.closure_requested``, ``account.closure_cancelled``,
-    ``account.closure_started``), artifacts and retained results the platform
-    removed early from a full store (``result.evicted``), and every action
-    Mandala staff take on the account, kept for
-    :attr:`~mandala_computer.AuditLogPage.retention_days` days.
+    Sign-ins, a member's password and two-factor changes (``password.*``,
+    ``two_factor.*``), members, API keys and OAuth apps, SSH keys, desktop
+    credentials reissued after a leak (``desktop_credentials.rotated``),
+    secrets, workspaces, webhooks, public URLs, computer lifecycle, snapshots,
+    schedules, plan changes, account policy changes, an account closure being
+    requested, cancelled or started (``account.closure_requested``,
+    ``account.closure_cancelled``, ``account.closure_started``), artifacts and
+    retained results the platform removed early from a full store
+    (``result.evicted``), what else the platform did on its own, such as
+    suspending, stopping or deleting a computer because the account was over
+    its plan or out of credit, and the actions Mandala staff take on the
+    account, kept for :attr:`~mandala_computer.AuditLogPage.retention_days`
+    days.
 
-    An entry for something a person did names them. An entry the platform
-    wrote on its own, such as ``result.evicted`` or
-    ``account.closure_started``, names no person: its actor's ``type`` is
-    ``system`` and its ``email`` is ``None``.
+    An entry for something a person did names them. Its actor's ``ip`` is
+    recorded, when it was known, only on the account they were working in, and
+    is ``None`` on their other accounts. An entry the platform wrote on its
+    own, such as ``result.evicted`` or ``account.closure_started``, names no
+    person: its actor's ``type`` is ``system`` and its ``email`` is ``None``.
 
     OWNERS ONLY, WITH AN ACCOUNT-WIDE CREDENTIAL. A member or viewer is refused
     with :class:`~mandala_computer.PermissionDeniedError`, and so is a key
@@ -2374,9 +2380,23 @@ class Account:
         schedules already set from taking snapshots; until every host running
         one of the account's computers has confirmed, the answer's ``pending``
         names the switch with how many have not (the same when turning it
-        off). Read :meth:`policy` again to see it clear. Every change is
-        recorded on the audit log as a ``policy.changed`` entry, one per
-        switch that moved.
+        off). Read :meth:`policy` again to see it clear.
+
+        Turning ``require_mfa`` on while anyone on the account has no
+        two-factor authentication REISSUES THE DESKTOP CREDENTIALS OF EVERY
+        COMPUTER on the account (``vnc.token`` and ``vnc.view_token``): saved
+        desktop and terminal URLs and every ``embed_url`` you have published
+        stop working at once, and a desktop or terminal already open closes
+        when its computer is reissued. Read each computer again
+        (``computers.get(id)``) for fresh ones. Guest tokens already issued on
+        the account end too, and no new one is issued for ten minutes. The same
+        happens later, while the switch is on, if somebody on the account turns
+        their two-factor authentication off or has it removed. Nothing is
+        reissued when everyone already has it. The SSH keys of a person without
+        it are refused on the account's computers until they set it up.
+
+        Every change is recorded on the audit log as a ``policy.changed``
+        entry, one per switch that moved.
         """
         body = _api.account_policy_body(
             disable_agent=disable_agent,
@@ -2934,7 +2954,9 @@ class SshKeys:
     def remove(self, key_id: str) -> None:
         """Remove one of your keys. New connections with it are refused at once,
         and a session opened with it is closed once each computer receives the
-        new key list (within moments). An unknown id is a
+        new key list (within moments). Guest tokens end at once on every
+        computer the key could log in to, and none is issued there for ten
+        minutes after. An unknown id is a
         :class:`~mandala_computer.NotFoundError`. So is any key whose
         :attr:`~mandala_computer.SshKey.reach` is not ``"this_account"``: an API
         key or connected app removes only a key bound to the account it acts
@@ -3252,7 +3274,25 @@ class ApiKeys:
         Nor does it disable the webhook subscriptions made through the key: they
         keep delivering. The answer's
         :attr:`~mandala_computer.ApiKeyRevoked.webhooks` names them, so disable
-        or delete any you no longer want."""
+        or delete any you no longer want. Nor does it change the public URLs
+        made through the key, or that it last made public or moved to another
+        port: they keep serving. The answer's
+        :attr:`~mandala_computer.ApiKeyRevoked.public_urls` names them, so make
+        private or delete any you no longer want.
+
+        Two more things stop, and the answer lists neither. Guest tokens end at
+        once on every computer the key could reach (its computers for a key
+        limited to computers, its workspace for a workspace-scoped key, else the
+        whole account), and none is issued there for ten minutes after. Agent
+        schedules that act as the key, because it created them or was the last
+        to change them, are paused with ``paused_reason`` ``"credential"``;
+        resume those with ``client.agent_schedules.resume(schedule_id)`` on a
+        client using another key, which they then act as. One that was already
+        paused keeps its own reason. To rotate a key without pausing them,
+        change each schedule with the new key before revoking the old one: any
+        ``client.agent_schedules.update(...)`` moves it to the calling key, even
+        one that sends a value it already has. The new key must not expire or be
+        limited to computers."""
         resp = self._t.request("DELETE", _api.api_key(key_id))
         return ApiKeyRevoked.from_api(_api.json_or_none(resp))
 
