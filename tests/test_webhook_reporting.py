@@ -286,3 +286,23 @@ def test_cli_revoke_names_the_public_urls_still_open(
     assert "other.example.com" not in captured.err
     assert _cli.main(["api-keys", "revoke", KEY_ID, "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["public_urls"] == rows
+
+
+@pytest.mark.parametrize(
+    ("answer", "says"),
+    [({}, True), ({"public_urls": "x"}, True), ({"public_urls": []}, False)],
+    ids=["absent", "unreadable", "none"],
+)
+@respx.mock
+def test_cli_revoke_says_when_the_answer_did_not_list_the_public_urls(
+    cli_env: None, capsys: pytest.CaptureFixture[str], answer: dict[str, Any], says: bool
+) -> None:
+    respx.delete(f"{BASE}/api-keys/{KEY_ID}").mock(
+        return_value=httpx.Response(200, json={"ok": True, "webhooks": [], **answer})
+    )
+    assert _cli.main(["api-keys", "revoke", KEY_ID]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == f"revoked {KEY_ID}\n"
+    assert ("did not say which public URLs were made through this key" in captured.err) is says
+    assert _cli.main(["api-keys", "revoke", KEY_ID, "--json"]) == 0
+    assert "did not say" not in capsys.readouterr().err

@@ -534,7 +534,9 @@ class InsufficientCreditsError(APIError):
     :class:`~mandala_computer.AgentFailed` with ``status`` 402 and
     ``top_up_url`` instead. A run started with
     :meth:`~mandala_computer.Computer.start_agent_run` ends ``failed`` with
-    ``top_up_url`` on its ``error``.
+    ``top_up_url`` on its ``error``. A history that does not fit under
+    ``max_cost_usd`` ends the run with ``stop`` ``"max_cost"`` and no steps
+    instead, even when the credits are also too low.
 
     Not a :class:`PlanLimitError`: the plan is not what to change. Top up, wait
     for the next grant (after a renewal it is issued once the invoice is paid,

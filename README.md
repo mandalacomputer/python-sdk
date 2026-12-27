@@ -1168,6 +1168,14 @@ yet, rather than guessing at an origin. `mouse_down()`/`mouse_up()` are the two
 halves of a gesture for the cases `drag()` does not cover; between them the
 button is held, so pair them in `try`/`finally`.
 
+On a macOS computer, a click, `mouse_down()`, `mouse_up()` or `scroll()` with no
+coordinate acts where the API last put the pointer, not where a person has since
+moved it on the desktop. While the cursor position is not known, as on a new
+computer, it is refused with a `400` (`code` `invalid_input`), and so is a
+`drag()` with no `from_x`/`from_y`: give a coordinate, or `move()` first. The
+refusal comes when the action runs, so a suspended computer has been resumed
+first.
+
 Every one of these but `cursor_position()` takes `context=True` and then answers
 the desktop as it stands just after the action: the windows `windows()` lists by
 default and the `focused` one, saving a second request. An action that returns
@@ -2050,7 +2058,7 @@ this SDK was written. The others the platform documents:
 | `refusal` | The model declined. |
 | `pause_turn` | The model kept pausing its turn. |
 | `credits_exhausted` | A funded run's AI credits were unavailable, or did not cover the next model call or a full answer. `text` may be cut short. |
-| `max_cost` | The same, for what was left under `max_cost_usd`. With no steps, the prompt or history did not fit under the cap. |
+| `max_cost` | The same, for what was left under `max_cost_usd`. With no steps, the prompt or history may not have fit under the cap; `cost_usd` says whether a model call was charged. |
 | `incomplete` | OpenAI left its response unfinished. |
 | `safety_check` | OpenAI wants an action approved before it goes on. |
 
@@ -2210,13 +2218,15 @@ changing workspace, `InsufficientCreditsError` for a funded run whose prompt the
 credits cannot cover. Everything after that ends the run as `failed`, including
 credits that cover the prompt but not the conversation history (`messages` or
 `thread_id`): `run.error` then has `status` 402 and `top_up_url`, and nothing
-was spent. A run the platform was executing when it restarted is `interrupted`
-and is not resumed, and `run.thread_id` names the thread the run is kept in once
-it has something in it. The start is not retried: a start whose answer was lost
-may have started a run, so list the computer's runs before sending it again. The
-one exception is the refusal during a platform update (`reason == "draining"`,
-above), which says nothing started; a client with `retries` sends that start
-again itself.
+was spent. A history that does not fit under `max_cost_usd` ends the run
+`completed` with `stop` `"max_cost"` and no steps instead, even when the credits
+are also too low. A run the platform was executing when it restarted is
+`interrupted` and is not resumed, and `run.thread_id` names the thread the run is
+kept in once it has something in it. The start is not retried: a start whose
+answer was lost may have started a run, so list the computer's runs before
+sending it again. The one exception is the refusal during a platform update
+(`reason == "draining"`, above), which says nothing started; a client with
+`retries` sends that start again itself.
 
 The screenshot each step returns is kept with the run for up to seven days, so
 the run can be replayed step by step on the computer's Activities tab in the
@@ -3621,10 +3631,11 @@ canonical absolute path (`//`, `?`, `#`, `.` or `..` segments, spaces), or
 `PUT`, `PATCH` and `DELETE`, or an `auth_header` other than `"authorization"`
 and `"x-api-key"`, raise `ValueError` before any request. The
 platform answers 400 for a secret not in the computer's scope, 403 where the
-account cannot use the gateway, 409 `ConflictError` when the computer already
-has eight or is changing workspace or host (with `reason: "contention"`: send
-it again) or when its host cannot send `x-api-key` yet (`reason:
-"unsupported"`), and 503 when the computer's host has no ready gateway.
+account cannot use the gateway (it needs an active account with a plan, a trial
+or pay as you go), 409 `ConflictError` when the computer already has eight or is
+changing workspace or host (with `reason: "contention"`: send it again) or when
+its host cannot send `x-api-key` yet (`reason: "unsupported"`), and 503 when the
+computer's host has no ready gateway.
 
 ### Secrets
 
@@ -4231,8 +4242,10 @@ keeps 7 daily. When a subscription lapses, the snapshots it already has are not
 deleted at once: a plan that kept more than 7 daily goes on applying its window
 for at least 30 more days, and the account's owners are emailed the date it ends.
 After that the last 7 daily ones are kept, or what a smaller plan bought in the
-meantime keeps. That is a grace period, not a guarantee, and `retention()` does
-not report it.
+meantime keeps. If that smaller plan lapses too before the emailed date, the
+date does not move and no new email is sent, so what it kept can go less than 30
+days after its own lapse. That is a grace period, not a guarantee, and
+`retention()` does not report it.
 
 The window belongs to the account and is applied per computer: two computers on
 `7/4/12` keep up to twenty-three snapshots each, not twenty-three between them.
@@ -4656,12 +4669,15 @@ did not say).
 
 Revoking a key also stops two things its answer does not list. Guest tokens end
 at once on every computer the key could reach, and none is issued there for ten
-minutes. Agent schedules that act as the key (it created them, or last changed
-them) pause with `paused_reason` `credential`, until you `resume` them with
-another key, which they then act as. To rotate a key without pausing them,
-change each schedule with the new key first, for example
-`client.agent_schedules.update(s.id, prompt=s.prompt)`, and then revoke the old
-one. The new key must not expire or be limited to computers.
+minutes. For a key that had already expired, both count from its expiry:
+revoking it later does not end the tokens issued since. Agent schedules that act
+as the key (it created them, or last changed them) pause with `paused_reason`
+`credential`, until you `resume` them with another key, which they then act as.
+To rotate a key without pausing them, change each schedule with the new key
+first, for example `client.agent_schedules.update(s.id, prompt=s.prompt)`, and
+then revoke the old one. Read the schedules just before
+(`client.agent_schedules.list()`): the update writes the value you send over any
+newer edit. The new key must not expire or be limited to computers.
 
 Reach follows the key: its holder's own keys only (anybody else's answers like
 an id that does not exist, `NotFoundError`), and a key confined to a workspace
@@ -5457,7 +5473,7 @@ policy. None of these has a class of its own, and none is `is_transient()`:
 | `STORAGE_OVER_PLAN` | 402 | the account stores more than its plan allows: a create, clone, start, restart, restore or resume (including a call that would wake a suspended computer) is refused until it fits again. Delete snapshots or computers, or choose a larger plan |
 | `MACOS_LICENCE_REQUIRED` | 403 | a macOS computer asked to start, restart, restore or resume, or a clone of a computer or snapshot on a Mac, on an account that has not accepted Apple's macOS licence: an owner accepts it on the Billing page, then the same request succeeds |
 | `MACOS_PLAN_REQUIRED` | 403 | a macOS computer asked to come up on an account whose plan macOS does not run on (it runs on pay as you go and the Internal plan). Final until the plan changes: sending it again does not help |
-| `host_full` | 503 | a macOS create, or a clone of a computer or snapshot on a Mac, when the account's Mac is full: it holds at most two computers, stopped, suspended and building ones included, and keeps each one's memory aside until it is deleted. Nothing was created. Sending it again, stopping or suspending does not help: delete one of the account's macOS computers (never the one being cloned; keep the snapshots if you are cloning one) or, for a create when fewer than two exist, ask for less `ram_mb`. A full Mac can also refuse a create with no `code` |
+| `host_full` | 503 | a macOS create, or a clone of a computer or snapshot on a Mac, when the account's Mac is full: it holds at most two computers, stopped, suspended and building ones included, and keeps each one's memory aside until it is deleted. Nothing was created. Sending it again, stopping or suspending does not help: delete one of the account's macOS computers (never the one being cloned; keep the snapshots if you are cloning one) or, for a create when fewer than two exist, ask for less `ram_mb`. Deleting a computer frees only its own `ram_mb`: if that and the memory already free come to less than the snapshot's `ram_mb`, its clone is refused again, and it can take deleting both computers, so compare the sizes before deleting. When memory is what is short, the message says how much is free; when the Mac already holds two computers, it does not. A full Mac can also refuse a create with no `code` |
 | `store_not_encrypted` | 409 | a create or clone would have placed a new computer on a host not verified right now as encrypting its storage. Nothing was done. A create sent again (same idempotency key) may be placed on another host, so try once or twice, not in a loop; a clone's source is unchanged, and a later retry may work once its host is verified again, or contact support |
 | `store_not_encrypted` | 503 | `builds.start()`: no builder verified as encrypting its storage is taking builds right now. Nothing was sent and no build was charged; sending the same build again later may work (raised as `UnavailableError`, with `code` set) |
 | `MFA_REQUIRED` | 403 | the account requires two-factor authentication and the person this credential acts for has not set it up. It carries `reason` `revoked`, but no new credential is needed: they set it up in the dashboard, under Settings, Security, and the same credential works again |

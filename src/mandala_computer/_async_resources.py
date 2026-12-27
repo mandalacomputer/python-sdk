@@ -573,8 +573,9 @@ class AsyncComputers:
 
         A macOS computer that launch reads as ``building`` and then ``stopped`` or
         ``suspended`` has failed to boot: that raises, and launch does not start
-        it again. With ``start=False``, ``building`` can be the disk still being
-        copied, so launch does start it.
+        it again. So does one created without secrets whose create answers
+        ``stopped``, unless that answer is a replay. With ``start=False``,
+        ``building`` can be the disk still being copied, so launch does start it.
         """
         # Before anything is created. Which default applies is known only once the
         # create has answered, because that answer says which OS this is.
@@ -627,6 +628,20 @@ class AsyncComputers:
             stale = replayed
             start_admitted = not stale and _launch_start_admitted(computer.raw)
             booting = read_afresh and computer._macos_booting()
+            # A macOS create without secrets answers ``stopped`` only when its start
+            # was refused, and nothing else will start it. One with secrets says so
+            # in ``start_error``: without that, its ``stopped`` can be older than a
+            # start that was accepted, so it is waited on.
+            if (
+                start
+                and computer.os == "macos"
+                and not (replayed or read_afresh or start_admitted)
+                and not (secrets or computer.raw.get("secrets"))
+                and not computer.start_error
+            ):
+                refused = computer._macos_boot_failure(True)
+                if refused is not None:
+                    raise refused
             delay = 0.0
             while True:
                 if not stale:

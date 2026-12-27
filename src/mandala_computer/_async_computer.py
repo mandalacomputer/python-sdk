@@ -1155,7 +1155,8 @@ class AsyncComputer(ComputerFields):
         ``PUT``, ``PATCH`` and ``DELETE``, or an ``auth_header`` other than
         those two, raises :class:`ValueError` before any request. The platform
         answers 400 for a secret not in the computer's scope, 403 where the
-        account cannot use the gateway, 409 when the computer already has eight
+        account cannot use the gateway (it needs an active account with a plan,
+        a trial or pay as you go), 409 when the computer already has eight
         or is changing workspace or host (that one with ``reason:
         "contention"``: send it again) or when its host cannot send
         ``x-api-key`` yet (``reason: "unsupported"``), and 503 when the
@@ -1926,6 +1927,13 @@ class AsyncComputer(ComputerFields):
     ) -> InputContext | None:
         """Click. With no coordinate, clicks wherever the pointer already is.
 
+        On a macOS computer that is where the API last put the pointer, not where
+        a person has since moved it on the desktop. While the cursor position is
+        not known, as on a new computer, any click without a coordinate is refused
+        with a 400 (``code`` ``"invalid_input"``): give one, or :meth:`move`
+        first. The refusal comes when the action runs, so a suspended computer
+        has been resumed first.
+
         ``modifiers`` are held down for the click, e.g.
         ``await c.click(100, 200, "shift")`` to extend a selection.
 
@@ -2045,6 +2053,13 @@ class AsyncComputer(ComputerFields):
 
         With no coordinate it scrolls whatever is under the pointer, which is
         what a bare ``scroll()`` has always meant.
+
+        On a macOS computer that is where the API last put the pointer, not where
+        a person has since moved it on the desktop. While the cursor position is
+        not known, as on a new computer, a scroll without a coordinate is refused
+        with a 400 (``code`` ``"invalid_input"``): give one, or :meth:`move`
+        first. The refusal comes when the action runs, so a suspended computer
+        has been resumed first.
 
         ``direction`` is up, down, left or right. Horizontal scrolling needs a
         hypervisor running QEMU 7.1 or newer; an older one refuses it by name
@@ -3998,7 +4013,10 @@ class AsyncComputer(ComputerFields):
         :attr:`~mandala_computer.AgentRun.error`. That includes credits that
         cover the prompt but not the conversation history (``messages`` or
         ``thread_id``): the run starts, then ends ``failed`` with
-        ``error.status`` 402 and ``error.top_up_url``, and nothing is spent.
+        ``error.status`` 402 and ``error.top_up_url``, and nothing is spent. A
+        history that does not fit under ``max_cost_usd`` ends it ``completed``
+        with ``stop`` ``"max_cost"`` and no steps instead, even when the credits
+        are also too low.
 
         A background run is always kept in a thread, so there is no ``store``:
         :attr:`~mandala_computer.AgentRun.thread_id` names the thread once it

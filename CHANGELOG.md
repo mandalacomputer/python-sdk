@@ -13,8 +13,8 @@ This is the summary you read to decide whether to upgrade.
 
 - `api_keys.revoke()` answers `public_urls`, the public URLs made or changed
   through the revoked key, which the revoke leaves open;
-  `mandala-py api-keys revoke` names the ones still public and includes the
-  list in `--json`.
+  `mandala-py api-keys revoke` names the ones still public, or says that the
+  answer did not list them, and includes the list in `--json`.
 
 ### Fixed
 
@@ -33,6 +33,10 @@ This is the summary you read to decide whether to upgrade.
   about five minutes to boot. They used to give up after 120 or 180 seconds
   while the boot was still going. Other computers keep the same defaults, and a
   `timeout` you pass is used as it is.
+- `launch()` (sync and async) of a macOS computer without secrets whose create
+  answers `stopped`, because its start was refused, raises `MandalaError` naming
+  the computer at once, whatever the `timeout`. It used to wait for the whole
+  `timeout` and raise `TimeoutError`.
 - `MandalaComputerToolset` and `AsyncMandalaComputerToolset` on a macOS
   computer: the README and docstring now say that `zoom` always fails there
   (withhold it with `configs`), that `hold_key` is at most 10 seconds and that
@@ -57,6 +61,10 @@ This is the summary you read to decide whether to upgrade.
   computer, which refuses them with `reason` `unsupported_on_macos`, and
   `type()` takes ASCII only there. The README said the clipboard works on every
   computer.
+- Documentation for `click()` and `scroll()` (sync and async) and the README:
+  without a coordinate, a macOS computer acts where the API last put the pointer,
+  and refuses the action with a 400 while the cursor position is not known, as on
+  a new computer.
 - Documentation for `click()`, `right_click()` and `middle_click()` (sync and
   async): a macOS computer ignores `count` and clicks once; use `double_click()`
   or `triple_click()` for a left multi-click there.
@@ -71,7 +79,8 @@ This is the summary you read to decide whether to upgrade.
 - Documentation for macOS computers: an account's Mac holds at most two
   computers, stopped and suspended ones included. A create or clone past that is
   a 503 with `code` `host_full`, which clears when one is deleted, not when one
-  stops.
+  stops. The README also says to compare the sizes before deleting a computer to
+  clone a snapshot, because it frees only its own memory.
 - Documentation for `create()` and `start_error` (sync and async): a macOS
   create without secrets never sets `start_error`, and a Mac boot that fails
   after the create answered is not reported there. Read `status` instead.
@@ -100,7 +109,9 @@ This is the summary you read to decide whether to upgrade.
 - The `api_keys.revoke()` docstring (sync and async) and the README say that
   revoking a key also ends guest tokens on the computers it could reach, with
   none issued there for ten minutes, and pauses the agent schedules that act as
-  it, and how to rotate a key without pausing them.
+  it, and how to rotate a key without pausing them. For a key that had already
+  expired, guest tokens ended at its expiry, and revoking it later does not end
+  the ones issued since.
 - The docstring of `VncConnect` and the README say when desktop credentials are
   reissued: not only on a restart, but on a workspace move and, on every
   computer of the account, on membership, suspension, leaked-credential, seat
@@ -151,7 +162,7 @@ This is the summary you read to decide whether to upgrade.
   call of a funded run is sized to, and say that `max_cost` and
   `credits_exhausted` also end a run whose last answer was cut short, so `text`
   may be incomplete. A prompt or history that does not fit under the cap ends
-  with `max_cost` and no steps.
+  with `max_cost` and no steps, even when the credits are also too low.
 - The help of `mandala-py agent schedules create` and `update` no longer calls
   `--max-cost-usd` the most a run may spend. It is the run's budget: no model
   call that does not fit in what is left is started, but the last one is charged
@@ -177,7 +188,11 @@ This is the summary you read to decide whether to upgrade.
   quota refusal right after one clears by itself.
 - Documentation for `snapshots.retention()`: moving to a smaller paid plan
   deletes the automatic snapshots outside its window within about an hour, and
-  what is kept after a subscription lapses.
+  what is kept after a subscription lapses, and when a smaller plan bought
+  meanwhile lapses too.
+- Documentation for `create_credential_gateway_binding()` (sync and async) and
+  the README: a binding needs an active account with a plan, a trial or pay as
+  you go.
 - `Computer.clone()` and `snapshots.clone()` (sync and async) and the README say
   what a clone does not take from its source: the idle-suspend override, the
   snapshot schedule, the end time, the browser proxy and the egress proxy are
