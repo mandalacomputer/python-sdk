@@ -33,9 +33,10 @@ This is the summary you read to decide whether to upgrade.
   about five minutes to boot. They used to give up after 120 or 180 seconds
   while the boot was still going. Other computers keep the same defaults, and a
   `timeout` you pass is used as it is.
-- `launch()` (sync and async) of a macOS computer whose create answers `stopped`,
-  because its start was refused, raises `MandalaError` naming the computer at
-  once. It used to wait for the whole `timeout` and raise `TimeoutError`.
+- `launch()` (sync and async) of a macOS computer without secrets whose create
+  answers `stopped`, because its start was refused, raises `MandalaError` naming
+  the computer at once, whatever the `timeout`. It used to wait for the whole
+  `timeout` and raise `TimeoutError`.
 - `MandalaComputerToolset` and `AsyncMandalaComputerToolset` on a macOS
   computer: the README and docstring now say that `zoom` always fails there
   (withhold it with `configs`), that `hold_key` is at most 10 seconds and that

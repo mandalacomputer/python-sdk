@@ -269,13 +269,18 @@ def test_a_resent_launch_starts_one_created_with_start_false(kind: str) -> None:
 
 
 class Refused(Platform):
-    """A create whose start was refused: made, answered ``stopped``, and left so."""
+    """A create answered ``stopped``, with ``extra`` on that answer. Without
+    secrets, its start was refused; the statuses say what later reads find."""
+
+    def __init__(self, *statuses: str, os: str = "macos", **extra: Any) -> None:
+        super().__init__(*statuses, os=os)
+        self.extra = extra
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         if request.method == "POST" and request.url.path.endswith("/computers"):
             self.calls.append("POST ")
             record = {"id": "vm-1", "name": "mac", "status": "stopped", "os": self.os}
-            return httpx.Response(200, json=record)
+            return httpx.Response(200, json={**record, **self.extra})
         return super().handle(request)
 
 
@@ -299,3 +304,51 @@ def test_a_linux_launch_answered_stopped_is_still_waited_on(kind: str) -> None:
     with pytest.raises(mc.TimeoutError):
         run(kind, platform, "launch", timeout=0.2)
     assert "GET /vm-1" in platform.calls
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+def test_a_refused_macos_start_is_reported_with_no_time_to_wait(kind: str) -> None:
+    platform = Refused("stopped")
+    with pytest.raises(mc.MandalaError, match="launch of vm-1 failed: vm-1 is stopped") as caught:
+        run(kind, platform, "launch", timeout=0)
+    assert not isinstance(caught.value, mc.TimeoutError)
+    assert platform.calls == ["POST "]
+
+
+SECRET = {"secret_id": "sec-1", "env": "TOKEN"}
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+@pytest.mark.parametrize("asked", [True, False], ids=["argument", "record"])
+def test_a_macos_launch_with_secrets_answered_stopped_is_waited_on(kind: str, asked: bool) -> None:
+    """A refused start would be in ``start_error``, so this one may be booting.
+    The binding is known from the argument, or from the answer alone."""
+    kwargs: dict[str, Any] = {"secrets": [SECRET]} if asked else {}
+    platform = Refused("building", "running", **({} if asked else {"secrets": [SECRET]}))
+    with pytest.raises(mc.TimeoutError):  # this guest never answers
+        run(kind, platform, "launch", timeout=0.2, **kwargs)
+    assert platform.statuses == ["running"]
+    assert "GET /vm-1" in platform.calls
+    assert "POST /vm-1/exec" in platform.calls
+    assert "POST /vm-1/start" not in platform.calls
+
+
+class SaysWhy(Refused):
+    """The refusal a create does give a reason for."""
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        answer = super().handle(request)
+        if request.method != "POST":
+            return answer
+        return httpx.Response(200, json={"computer": answer.json(), "start_error": "no room"})
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+@pytest.mark.parametrize("secrets", [None, [SECRET]])
+def test_a_macos_launch_reports_the_reason_its_start_was_refused(
+    kind: str, secrets: list[dict[str, str]] | None
+) -> None:
+    platform = SaysWhy("stopped")
+    with pytest.raises(mc.MandalaError, match="launch of vm-1 failed: did not start: no room"):
+        run(kind, platform, "launch", timeout=5, secrets=secrets)
+    assert platform.calls == ["POST "]
