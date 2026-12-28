@@ -9,6 +9,8 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+## [0.38.0] - 2026-12-27
+
 ### Added
 
 - `api_keys.revoke()` answers `public_urls`, the public URLs made or changed
@@ -35,8 +37,8 @@ This is the summary you read to decide whether to upgrade.
   `timeout` you pass is used as it is.
 - `launch()` (sync and async) of a macOS computer without secrets whose create
   answers `stopped`, because its start was refused, raises `MandalaError` naming
-  the computer at once, whatever the `timeout`. It used to wait for the whole
-  `timeout` and raise `TimeoutError`.
+  the computer at once. It used to wait for the whole `timeout` and raise
+  `TimeoutError`.
 - `MandalaComputerToolset` and `AsyncMandalaComputerToolset` on a macOS
   computer: the README and docstring now say that `zoom` always fails there
   (withhold it with `configs`), that `hold_key` is at most 10 seconds and that
@@ -2894,7 +2896,8 @@ No effect on the published surface, listed because it is most of the window.
 - Surface inventory parsing hardened in the same direction, before the scanner
   was retired.
 
-[Unreleased]: https://github.com/mandalacomputer/python-sdk/compare/v0.37.0...HEAD
+[Unreleased]: https://github.com/mandalacomputer/python-sdk/compare/v0.38.0...HEAD
+[0.38.0]: https://github.com/mandalacomputer/python-sdk/compare/v0.37.0...v0.38.0
 [0.37.0]: https://github.com/mandalacomputer/python-sdk/compare/v0.36.2...v0.37.0
 [0.36.2]: https://github.com/mandalacomputer/python-sdk/compare/v0.36.1...v0.36.2
 [0.36.1]: https://github.com/mandalacomputer/python-sdk/compare/v0.36.0...v0.36.1
