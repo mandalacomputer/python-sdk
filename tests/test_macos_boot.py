@@ -500,3 +500,41 @@ def test_a_binding_an_early_read_named_is_waited_for(
     platform = Delivery(named, quiet, quiet, landed, answer={"status": "building"})
     wait(kind, platform, "launch", timeout=60)
     assert platform.calls.count("GET /vm-1") == 4
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+@pytest.mark.parametrize("call", ["wait_until_running", "wait_for_guest"])
+def test_the_read_after_a_start_is_judged_against_the_one_before_it(
+    kind: str, call: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    Clock(monkeypatch)
+    first, second = ({**FAILED, "secrets_generation": n} for n in (1, 2))
+    with pytest.raises(mc.MandalaError, match=f"secrets were not delivered: {WHY}"):
+        after_a_start(kind, Delivery(second), first, call)
+    booting = {"status": "building", "secrets": [SECRET], "secrets_generation": 2}
+    running = {**booting, "status": "running"}
+    platform = Delivery({"status": "stopped"}, first, booting, running)
+    after_a_start(kind, platform, first, call)
+    assert platform.status == "running"
+
+
+class ResentByOperation(Delivery):
+    """A create resent under its key and answered with its operation."""
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path.endswith("/computers"):
+            body = {"operation_id": "op-1", "operation": {"id": "op-1", "computer_id": "vm-1"}}
+            return httpx.Response(200, json=body, headers={"Idempotent-Replayed": "true"})
+        return super().handle(request)
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+def test_a_binding_the_read_after_a_resent_create_named_is_waited_for(
+    kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    Clock(monkeypatch)
+    quiet = {"status": "running"}
+    named = {**quiet, "secrets": [SECRET], "secrets_delivering": True}
+    platform = ResentByOperation(named, quiet, quiet, {**named, "secrets_delivering": False})
+    wait(kind, platform, "launch", timeout=60, idempotency_key="k")
+    assert platform.calls.count("GET /vm-1") == 4

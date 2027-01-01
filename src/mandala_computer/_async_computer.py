@@ -311,6 +311,8 @@ class AsyncComputer(ComputerFields):
         :class:`~mandala_computer.RequestTimeoutError` the resume may still be
         going on: read the computer before sending another start.
         """
+        # Before the request: the read that follows it may already show it failed.
+        self._delivery = _DeliveryWatch(self)
         resp = await self._t.request(
             "POST",
             _api.computer_action(self.id, "start"),
@@ -443,6 +445,8 @@ class AsyncComputer(ComputerFields):
         the values land, so a command that must not run without its secrets
         checks for them itself.
         """
+        # Before the request: the read that follows it may already show it failed.
+        self._delivery = _DeliveryWatch(self)
         resp = await self._t.request(
             "POST",
             _api.computer_action(self.id, "restart"),
@@ -1411,7 +1415,7 @@ class AsyncComputer(ComputerFields):
         # See Computer.wait_until_running.
         observed = False
         booting = False
-        delivery = _DeliveryWatch(self)
+        delivery = self._delivery or _DeliveryWatch(self)
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -1505,7 +1509,7 @@ class AsyncComputer(ComputerFields):
         check_wait_args(timeout, poll)
         deadline = time.monotonic() + timeout
         booting = False
-        delivery = _DeliveryWatch(self)
+        delivery = self._delivery or _DeliveryWatch(self)
         while True:
             # The caller's interval, unless a failure below asks for longer.
             delay = poll

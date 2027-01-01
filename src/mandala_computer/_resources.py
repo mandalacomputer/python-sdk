@@ -674,7 +674,7 @@ class Computers:
             fresh = not (replayed or read_afresh)
             delivery = _DeliveryWatch(computer, fresh=fresh)
             # Later reads can leave a binding out that an earlier one named.
-            bound = bool(secrets) or (fresh and bool(computer.raw.get("secrets")))
+            bound = bool(secrets) or ((fresh or read_afresh) and bool(computer.raw.get("secrets")))
             # A macOS create without secrets answers ``stopped`` only when its start
             # was refused, and nothing else will start it. One with secrets says so
             # in ``start_error``: without that, its ``stopped`` can be older than a

@@ -1781,6 +1781,9 @@ class ComputerFields:
     # Whether any read through this handle named a bound secret. A later one can
     # leave the bindings out, and ``launch()`` has to wait for them all the same.
     _bindings_read: bool = False
+    # What the last start or restart through this handle found, so the waits
+    # after it can tell its failed delivery from an earlier one.
+    _delivery: _DeliveryWatch | None = None
     #: How the last PATCH went — when, by which clocks, and whether its answer
     #: was the stored one of an earlier call — for judging a time it answered.
     _patch_exchange: _api.Exchange | None = None
@@ -3142,6 +3145,8 @@ class Computer(ComputerFields):
         :class:`~mandala_computer.RequestTimeoutError` the resume may still be
         going on: read the computer before sending another start.
         """
+        # Before the request: the read that follows it may already show it failed.
+        self._delivery = _DeliveryWatch(self)
         resp = self._t.request(
             "POST",
             _api.computer_action(self.id, "start"),
@@ -3272,6 +3277,8 @@ class Computer(ComputerFields):
         the values land, so a command that must not run without its secrets
         checks for them itself.
         """
+        # Before the request: the read that follows it may already show it failed.
+        self._delivery = _DeliveryWatch(self)
         resp = self._t.request(
             "POST",
             _api.computer_action(self.id, "restart"),
@@ -4283,7 +4290,7 @@ class Computer(ComputerFields):
         # is the honest answer there: nothing was learned.
         observed = False
         booting = False
-        delivery = _DeliveryWatch(self)
+        delivery = self._delivery or _DeliveryWatch(self)
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -4377,7 +4384,7 @@ class Computer(ComputerFields):
         check_wait_args(timeout, poll)
         deadline = time.monotonic() + timeout
         booting = False
-        delivery = _DeliveryWatch(self)
+        delivery = self._delivery or _DeliveryWatch(self)
         while True:
             # The caller's interval, unless a failure below asks for longer.
             delay = poll
