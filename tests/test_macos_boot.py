@@ -586,3 +586,47 @@ def test_a_resent_launch_remembers_an_old_error_past_a_read_without_it(
     wait(kind, platform, "launch", timeout=60, idempotency_key="k")
     assert platform.calls.count("POST /vm-1/start") == 1
     assert platform.status == "running"
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+@pytest.mark.parametrize("call", ["wait_until_running", "wait_for_guest"])
+@pytest.mark.parametrize("why", ["replayed", "refused", "bad key"])
+def test_a_start_that_began_nothing_leaves_the_failure_to_report(
+    kind: str, call: str, why: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = Clock(monkeypatch)
+    platform = Delivery(FAILED)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/start"):
+            if why == "refused":
+                return httpx.Response(402, json={"error": "over the plan"})
+            return httpx.Response(200, json={"ok": True}, headers={"Idempotent-Replayed": "true"})
+        return platform.handle(request)
+
+    transport = httpx.MockTransport(handle)
+    known = {"id": "vm-1", "os": "macos", **FAILED}
+    key = "" if why == "bad key" else "k"
+
+    def sync() -> None:
+        with mc.Client("com_t", http_client=httpx.Client(transport=transport)) as client:
+            computer = mc.Computer(client._t, known)
+            try:
+                computer.start(idempotency_key=key)
+            except (mc.APIError, ValueError):
+                assert why != "replayed"
+            getattr(computer, call)(timeout=60)
+
+    async def go() -> None:
+        http = httpx.AsyncClient(transport=transport)
+        async with mc.AsyncClient("com_t", http_client=http) as client:
+            computer = mc.AsyncComputer(client._t, known)
+            try:
+                await computer.start(idempotency_key=key)
+            except (mc.APIError, ValueError):
+                assert why != "replayed"
+            await getattr(computer, call)(timeout=60)
+
+    with pytest.raises(mc.MandalaError, match=f"secrets were not delivered: {WHY}"):
+        sync() if kind == "sync" else asyncio.run(go())
+    assert clock.now < 1010

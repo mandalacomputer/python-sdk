@@ -313,14 +313,13 @@ class AsyncComputer(ComputerFields):
         :class:`~mandala_computer.RequestTimeoutError` the resume may still be
         going on: read the computer before sending another start.
         """
-        # Before the request: the read that follows it may already show it failed.
-        self._old_error = self._error_read
         resp = await self._t.request(
             "POST",
             _api.computer_action(self.id, "start"),
             params=_api.start_params(resume_only),
             headers=_api.idempotency_headers(idempotency_key),
         )
+        self._start_sent(resp)
         self._operation_id = answered_operation_id(resp)
         return await self._refresh_after("start")
 
@@ -447,13 +446,12 @@ class AsyncComputer(ComputerFields):
         the values land, so a command that must not run without its secrets
         checks for them itself.
         """
-        # Before the request: the read that follows it may already show it failed.
-        self._old_error = self._error_read
         resp = await self._t.request(
             "POST",
             _api.computer_action(self.id, "restart"),
             headers=_api.idempotency_headers(idempotency_key),
         )
+        self._start_sent(resp)
         self._operation_id = answered_operation_id(resp)
         return await self._refresh_after("restart")
 

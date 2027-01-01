@@ -2015,6 +2015,13 @@ class ComputerFields:
         if generation is not None:
             self._generation_read = generation
 
+    def _start_sent(self, resp: httpx.Response) -> None:
+        """A start or restart was accepted, and its computer not read since: an
+        error known by now is an earlier start's. Not so for the answer of a
+        call resent under its key, which starts nothing."""
+        if not _api.is_replay(resp.headers):
+            self._old_error = self._error_read
+
     def _delivery_failure(self) -> MandalaError | None:
         """The error for a stopped computer whose last start failed on its
         secrets, unless that may be a start before the one just sent."""
@@ -3146,14 +3153,13 @@ class Computer(ComputerFields):
         :class:`~mandala_computer.RequestTimeoutError` the resume may still be
         going on: read the computer before sending another start.
         """
-        # Before the request: the read that follows it may already show it failed.
-        self._old_error = self._error_read
         resp = self._t.request(
             "POST",
             _api.computer_action(self.id, "start"),
             params=_api.start_params(resume_only),
             headers=_api.idempotency_headers(idempotency_key),
         )
+        self._start_sent(resp)
         self._operation_id = answered_operation_id(resp)
         return self._refresh_after("start")
 
@@ -3278,13 +3284,12 @@ class Computer(ComputerFields):
         the values land, so a command that must not run without its secrets
         checks for them itself.
         """
-        # Before the request: the read that follows it may already show it failed.
-        self._old_error = self._error_read
         resp = self._t.request(
             "POST",
             _api.computer_action(self.id, "restart"),
             headers=_api.idempotency_headers(idempotency_key),
         )
+        self._start_sent(resp)
         self._operation_id = answered_operation_id(resp)
         return self._refresh_after("restart")
 
