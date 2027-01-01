@@ -298,11 +298,15 @@ def test_a_launch_whose_macos_start_was_refused_raises_at_once(
 
 
 @pytest.mark.parametrize("kind", ["sync", "async"])
-def test_a_linux_launch_answered_stopped_is_still_waited_on(kind: str) -> None:
+def test_a_linux_launch_answered_stopped_is_still_waited_on(
+    kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """There ``stopped`` is also how a start that was admitted reads at first."""
+    clock = Clock(monkeypatch)
     platform = Refused("stopped", "running", os="linux")
     with pytest.raises(mc.TimeoutError):
-        run(kind, platform, "launch", timeout=0.2)
+        wait(kind, platform, "launch", timeout=60)
+    assert clock.now == pytest.approx(1060)
     assert "GET /vm-1" in platform.calls
 
 
@@ -320,13 +324,17 @@ SECRET = {"secret_id": "sec-1", "env": "TOKEN"}
 
 @pytest.mark.parametrize("kind", ["sync", "async"])
 @pytest.mark.parametrize("asked", [True, False], ids=["argument", "record"])
-def test_a_macos_launch_with_secrets_answered_stopped_is_waited_on(kind: str, asked: bool) -> None:
+def test_a_macos_launch_with_secrets_answered_stopped_is_waited_on(
+    kind: str, asked: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A refused start would be in ``start_error``, so this one may be booting.
     The binding is known from the argument, or from the answer alone."""
+    clock = Clock(monkeypatch)
     kwargs: dict[str, Any] = {"secrets": [SECRET]} if asked else {}
     platform = Refused("building", "running", **({} if asked else {"secrets": [SECRET]}))
     with pytest.raises(mc.TimeoutError):  # this guest never answers
-        run(kind, platform, "launch", timeout=0.2, **kwargs)
+        wait(kind, platform, "launch", timeout=60, **kwargs)
+    assert clock.now == pytest.approx(1060)
     assert platform.statuses == ["running"]
     assert "GET /vm-1" in platform.calls
     assert "POST /vm-1/exec" in platform.calls
@@ -352,3 +360,105 @@ def test_a_macos_launch_reports_the_reason_its_start_was_refused(
     with pytest.raises(mc.MandalaError, match="launch of vm-1 failed: did not start: no room"):
         run(kind, platform, "launch", timeout=5, secrets=secrets)
     assert platform.calls == ["POST "]
+
+
+WHY = "the computer did not take its secrets"
+
+
+class Delivery(Platform):
+    """Answers each read with the next of ``rows``, then the last one again, and
+    a create with ``answer``. A running guest answers every command."""
+
+    def __init__(self, *rows: dict[str, Any], answer: dict[str, Any] | None = None) -> None:
+        super().__init__("stopped")
+        self.rows = list(rows)
+        self.answer = answer or {"status": "stopped"}
+        self.status = "stopped"
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix("/api/v1/computers")
+        self.calls.append(f"{request.method} {path}")
+        if path == "/vm-1/exec":
+            if self.status != "running":
+                return httpx.Response(409, json={"error": "not running", "reason": "unavailable"})
+            guest = {"exit_code": 0, "stdout": "", "stderr": "", "timed_out": False}
+            return httpx.Response(200, json=guest)
+        row = self.answer if request.method == "POST" else self.rows[0]
+        if request.method == "GET" and len(self.rows) > 1:
+            self.rows.pop(0)
+        self.status = row["status"]
+        return httpx.Response(200, json={"id": "vm-1", "name": "mac", "os": "macos", **row})
+
+
+FAILED = {"status": "stopped", "secrets": [SECRET], "secrets_error": WHY}
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+@pytest.mark.parametrize("seen_booting", [True, False])
+@pytest.mark.parametrize("call", ["wait_until_running", "wait_for_guest", "launch"])
+def test_a_macos_boot_stopped_for_its_secrets_says_why(
+    kind: str, call: str, seen_booting: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    Clock(monkeypatch)
+    rows = [{"status": "building", "secrets": [SECRET]}] if seen_booting else []
+    platform = Delivery(*rows, FAILED)
+    kwargs = {"secrets": [SECRET]} if call == "launch" else {}
+    with pytest.raises(mc.MandalaError, match=f"secrets were not delivered: {WHY}") as caught:
+        wait(kind, platform, call, timeout=60, **kwargs)
+    assert not isinstance(caught.value, mc.TimeoutError)
+    assert "POST /vm-1/start" not in platform.calls
+
+
+def after_a_start(kind: str, platform: Platform, before: dict[str, Any], call: str) -> None:
+    """``start()`` on a computer that reads ``before``, then ``call``."""
+    transport = httpx.MockTransport(platform.handle)
+    known = {"id": "vm-1", "os": "macos", **before}
+    if kind == "sync":
+        with mc.Client("com_t", http_client=httpx.Client(transport=transport)) as client:
+            computer = mc.Computer(client._t, known)
+            computer.start()
+            getattr(computer, call)(timeout=60)
+        return
+
+    async def go() -> None:
+        http = httpx.AsyncClient(transport=transport)
+        async with mc.AsyncClient("com_t", http_client=http) as client:
+            computer = mc.AsyncComputer(client._t, known)
+            await computer.start()
+            await getattr(computer, call)(timeout=60)
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+def test_an_old_secrets_error_is_not_taken_for_the_start_just_sent(
+    kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    Clock(monkeypatch)
+    booting = {"status": "building", "secrets": [SECRET]}
+    platform = Delivery(FAILED, FAILED, booting, {**booting, "status": "running"})
+    after_a_start(kind, platform, FAILED, "wait_until_running")
+    assert platform.status == "running"
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+def test_the_same_secrets_error_after_a_new_boot_is_reported(
+    kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sentence is a fixed one, so the same words can be news."""
+    Clock(monkeypatch)
+    platform = Delivery(FAILED, {"status": "building", "secrets": [SECRET]}, FAILED)
+    with pytest.raises(mc.MandalaError, match=f"secrets were not delivered: {WHY}"):
+        after_a_start(kind, platform, FAILED, "wait_until_running")
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+def test_a_binding_only_the_create_answer_named_is_waited_for(
+    kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    Clock(monkeypatch)
+    quiet = {"status": "running"}
+    landed = {**quiet, "secrets": [SECRET], "secrets_delivering": False}
+    platform = Delivery(quiet, quiet, landed, answer={"status": "building", "secrets": [SECRET]})
+    wait(kind, platform, "launch", timeout=60)
+    assert platform.calls.count("GET /vm-1") == 3  # the last one found them landed

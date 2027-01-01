@@ -1409,6 +1409,7 @@ class AsyncComputer(ComputerFields):
         # See Computer.wait_until_running.
         observed = False
         booting = False
+        told = self.secrets_error
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -1445,10 +1446,14 @@ class AsyncComputer(ComputerFields):
             # each so the two answers cannot drift.
             if self.status == "running":
                 return self
-            failure = self._macos_boot_failure(booting) or self._not_starting()
+            failure = (
+                self._delivery_failure(told)
+                or self._macos_boot_failure(booting)
+                or self._not_starting()
+            )
             if failure is not None:
                 raise failure
-            booting = self._macos_booting()
+            booting, told = self._macos_booting(), self.secrets_error
             remaining = deadline - time.monotonic()
             # Back to the top, which turns a spent budget into this wait's
             # timeout — reported against the state just read rather than a
@@ -1500,6 +1505,7 @@ class AsyncComputer(ComputerFields):
         check_wait_args(timeout, poll)
         deadline = time.monotonic() + timeout
         booting = False
+        told = self.secrets_error
         while True:
             # The caller's interval, unless a failure below asks for longer.
             delay = poll
@@ -1548,10 +1554,14 @@ class AsyncComputer(ComputerFields):
                     # longer of the two failures wins. See the sync twin.
                     delay = max(delay, _poll_delay(inner, poll))
                 else:
-                    failure = self._macos_boot_failure(booting) or self._guest_wait_failure()
+                    failure = (
+                        self._delivery_failure(told)
+                        or self._macos_boot_failure(booting)
+                        or self._guest_wait_failure()
+                    )
                     if failure is not None:
                         raise failure
-                    booting = self._macos_booting()
+                    booting, told = self._macos_booting(), self.secrets_error
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError(f"{self.id} guest did not respond within {timeout:g}s")

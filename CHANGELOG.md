@@ -9,6 +9,21 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+### Fixed
+
+- `launch()`, `wait_until_running()` and `wait_for_guest()` (sync and async)
+  raise `MandalaError` with `secrets_error` as soon as they read a computer that
+  was stopped because its secrets could not be delivered. They used to report
+  only a failed boot, or wait for the whole `timeout` and raise `TimeoutError`.
+  A `secrets_error` left from before a start you have just sent is not taken
+  for that start's.
+- `launch()` (sync and async) waits for secrets that only the create's own
+  answer named. It used to return without that wait when later reads left the
+  bindings out.
+- The docs of `create()` say that a macOS computer with secrets can answer
+  `stopped` while its boot is beginning, and the docs of
+  `MandalaError.idempotency_key` name every error that carries one.
+
 ## [0.38.0] - 2026-12-27
 
 ### Added

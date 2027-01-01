@@ -72,7 +72,10 @@ class MandalaError(Exception):
     #: leaves its outcome unknown: a request that may have been received before
     #: the connection died or the deadline passed, a ``5xx``, or the platform's
     #: ``409``\ s saying the keyed call is still running or was never heard to
-    #: end (platform OPL-5127). ``None`` on every other error.
+    #: end (platform OPL-5127). Also on an error that came after a keyed call
+    #: was accepted: :class:`AcceptedUnconfirmedError`, a restore that failed
+    #: while it was waited on, and a replayed create or clone whose computer
+    #: could not be read. ``None`` on every other error.
     #:
     #: What resending with it gets depends on how the call failed. After a
     #: dropped connection, a timeout or ``idempotency_in_progress``, send the

@@ -247,9 +247,11 @@ if c.start_error:
 
 On a macOS computer check `c.status` instead: a create without secrets never
 sets `start_error`, and a boot that fails after the create answered is not
-reported there either. `stopped` on the create's answer means the start was
-refused; `building` means it is booting (allow about five minutes, as
-`c.wait_until_running()` does), and `stopped` after that means the boot failed.
+reported there either. `building` means it is booting (allow about five minutes,
+as `c.wait_until_running()` does), and `stopped` after that means the boot
+failed. `stopped` on the create's answer means the start was refused, unless the
+computer has secrets and no `start_error`: then it may have begun to boot, so
+wait for it. `c.secrets_error` says why a boot was stopped for its secrets.
 
 ### Your own templates
 
