@@ -211,6 +211,7 @@ class AsyncComputer(ComputerFields):
         self._t = transport
         self._data = dict(data)
         self._note_clone_answer(data)
+        self._note_secrets()
         self._operation_id = operation_id_of(data)
         #: Whether this client's API key expires, once ``GET whoami`` has said.
         self._key_expiry: bool | None = None
@@ -233,6 +234,8 @@ class AsyncComputer(ComputerFields):
         self._data = _api.computer_record(
             await self._t.json_object("GET", path, timeout_cap=timeout_cap), "GET", path
         )
+        self._bindings_read = self._bindings_read or bool(self._data.get("secrets"))
+        self._note_secrets()
         return self
 
     async def _refresh_after(self, action: str) -> AsyncComputer:
@@ -276,6 +279,7 @@ class AsyncComputer(ComputerFields):
         self._operation_id = operation_id_of(data)
         if _api.names_a_computer(data):
             self._data = data
+            self._note_secrets()
             return self
         return await self._refresh_after(action)
 
@@ -315,6 +319,7 @@ class AsyncComputer(ComputerFields):
             params=_api.start_params(resume_only),
             headers=_api.idempotency_headers(idempotency_key),
         )
+        self._start_sent(resp)
         self._operation_id = answered_operation_id(resp)
         return await self._refresh_after("start")
 
@@ -446,6 +451,7 @@ class AsyncComputer(ComputerFields):
             _api.computer_action(self.id, "restart"),
             headers=_api.idempotency_headers(idempotency_key),
         )
+        self._start_sent(resp)
         self._operation_id = answered_operation_id(resp)
         return await self._refresh_after("restart")
 
@@ -538,6 +544,7 @@ class AsyncComputer(ComputerFields):
         )
         data = _api.workspace_move_record(response, computer_id, body["workspace_id"])
         self._data = data
+        self._note_secrets()
         self._operation_id = None
         return self
 
@@ -1445,7 +1452,11 @@ class AsyncComputer(ComputerFields):
             # each so the two answers cannot drift.
             if self.status == "running":
                 return self
-            failure = self._macos_boot_failure(booting) or self._not_starting()
+            failure = (
+                self._delivery_failure()
+                or self._macos_boot_failure(booting)
+                or self._not_starting()
+            )
             if failure is not None:
                 raise failure
             booting = self._macos_booting()
@@ -1548,7 +1559,11 @@ class AsyncComputer(ComputerFields):
                     # longer of the two failures wins. See the sync twin.
                     delay = max(delay, _poll_delay(inner, poll))
                 else:
-                    failure = self._macos_boot_failure(booting) or self._guest_wait_failure()
+                    failure = (
+                        self._delivery_failure()
+                        or self._macos_boot_failure(booting)
+                        or self._guest_wait_failure()
+                    )
                     if failure is not None:
                         raise failure
                     booting = self._macos_booting()

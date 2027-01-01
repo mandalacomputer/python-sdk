@@ -447,12 +447,14 @@ class Computers:
         :meth:`Computer.start` may work on a second attempt.
 
         On a macOS computer, read :attr:`Computer.status` instead. The answer
-        comes once the boot has begun, with status ``building``; ``stopped`` on
-        it means the start was refused, and ``stopped`` after ``building``
-        means the boot failed. ``start_error`` reports neither on a create
-        without secrets, where it is never set. With secrets it is set only
-        when the start itself was refused or could not be confirmed, never for
-        a boot that fails later. When the answer reads ``building``,
+        comes once the boot has begun, with status ``building``, and
+        ``stopped`` after that means the boot failed. Without secrets,
+        ``stopped`` on the answer means the start was refused, and
+        ``start_error`` is never set. With secrets, a start that was refused or
+        could not be confirmed sets ``start_error``; ``stopped`` without one
+        may be a boot that has just begun, so wait for it. A boot that fails
+        later is never in ``start_error``; :attr:`Computer.secrets_error` says
+        why when its secrets could not be delivered. When the answer reads ``building``,
         ``wait_until_running()`` waits for the boot, up to 300 seconds, and
         raises if it fails.
         """
@@ -665,6 +667,12 @@ class Computers:
             # Whether this launch has read a macOS computer as booting. A replayed
             # body saying so does not count: that is the first call's answer.
             booting = read_afresh and computer._macos_booting()
+            # A computer this call has just made has had no other start, so any
+            # failed delivery on it is this one's. On a replay it is news only
+            # where this launch saw the boot it ended.
+            fresh = not (replayed or read_afresh)
+            # Later reads can leave a binding out that an earlier one named.
+            bound = bool(secrets) or ((fresh or read_afresh) and bool(computer.raw.get("secrets")))
             # A macOS create without secrets answers ``stopped`` only when its start
             # was refused, and nothing else will start it. One with secrets says so
             # in ``start_error``: without that, its ``stopped`` can be older than a
@@ -672,8 +680,8 @@ class Computers:
             if (
                 start
                 and computer.os == "macos"
-                and not (replayed or read_afresh or start_admitted)
-                and not (secrets or computer.raw.get("secrets"))
+                and fresh
+                and not (bound or start_admitted)
                 and not computer.start_error
             ):
                 refused = computer._macos_boot_failure(True)
@@ -690,6 +698,10 @@ class Computers:
                     half = computer._half_removed()
                     if half is not None:
                         raise half
+                    if fresh or booting:
+                        undelivered = computer._delivery_failure()
+                        if undelivered is not None:
+                            raise undelivered
                     status = computer.raw.get("status")
                     if isinstance(status, str) and status in ("running", "stopped", "suspended"):
                         break
@@ -756,7 +768,7 @@ class Computers:
             # A bound computer's guest answers seconds before its secrets land,
             # and a command run in between sees them unset. Asked of the record
             # as well as the arguments, so a binding it reports is waited on too.
-            if secrets or computer.raw.get("secrets"):
+            if bound or computer._bindings_read:
                 # Told they are bound, so a read that leaves them out is not
                 # taken for "nothing bound" and returned on before they arrived.
                 computer.wait_for_secrets(timeout=remaining(), poll=poll, expect_secrets=True)

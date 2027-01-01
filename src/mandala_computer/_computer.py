@@ -1742,6 +1742,17 @@ class ComputerFields:
     # answers an acknowledgement is followed by a refresh that replaces
     # ``_data``.
     _operation_id: str | None = None
+    # Whether any read through this handle named a bound secret. A later one can
+    # leave the bindings out, and ``launch()`` has to wait for them all the same.
+    _bindings_read: bool = False
+    # Telling a start that failed on its secrets from one that failed before it.
+    # The platform keeps ``secrets_error`` until the next delivering start, and
+    # the sentence is a fixed one. So these hold what the reads so far said of
+    # the error and the generation, and the error that was there as this handle
+    # last sent a start: that one is old until a read shows something newer.
+    _error_read: str | None = None
+    _generation_read: int | None = None
+    _old_error: str | None = None
     #: How the last PATCH went — when, by which clocks, and whether its answer
     #: was the stored one of an earlier call — for judging a time it answered.
     _patch_exchange: _api.Exchange | None = None
@@ -1978,6 +1989,49 @@ class ComputerFields:
         value = self._data.get("secrets_delivering")
         return value if isinstance(value, bool) else None
 
+    def _secrets_undelivered(self) -> MandalaError:
+        """The error for a start that was stopped because its secrets failed."""
+        return MandalaError(
+            f"{self.id}'s secrets were not delivered: {self.secrets_error}. The platform "
+            "stopped it; call start() to try again"
+        )
+
+    def _note_secrets(self) -> None:
+        """Take what the record just read says of a delivery."""
+        why, generation = self.secrets_error, self.secrets_generation
+        # A record served without its host's answer leaves the whole group out,
+        # so an error missing from one that names no bindings says nothing.
+        told = why is not None or self._data.get("secrets") is not None
+        booted = self.status == "running" or self._macos_booting()
+        later = (
+            generation is not None
+            and self._generation_read is not None
+            and generation > self._generation_read
+        )
+        if later or booted or (told and why is None):
+            self._old_error = None
+        if told or booted:
+            self._error_read = why
+        if generation is not None:
+            self._generation_read = generation
+
+    def _start_sent(self, resp: httpx.Response) -> None:
+        """A start or restart was accepted, and its computer not read since: an
+        error known by now is an earlier start's. Not so for the answer of a
+        call resent under its key, which starts nothing."""
+        if not _api.is_replay(resp.headers):
+            self._old_error = self._error_read
+
+    def _delivery_failure(self) -> MandalaError | None:
+        """The error for a stopped computer whose last start failed on its
+        secrets, unless that may be a start before the one just sent."""
+        why = self.secrets_error
+        if why is None or why == self._old_error or self.status != "stopped":
+            return None
+        if self.secrets_delivering is True or self._start_admitted():
+            return None
+        return self._secrets_undelivered()
+
     def _secrets_state(
         self, expect_secrets: bool = False, start_failed: str = ""
     ) -> str | MandalaError:
@@ -1990,10 +2044,7 @@ class ComputerFields:
         if self.secrets_delivering is True:
             return "delivering"
         if self.secrets_error:
-            return MandalaError(
-                f"{self.id}'s secrets were not delivered: {self.secrets_error}. The platform "
-                "stopped it; call start() to try again"
-            )
+            return self._secrets_undelivered()
         bound = self._data.get("secrets")
         # The platform leaves the whole group out on a computer that holds none
         # — and also on a record served without its host's answer. A caller
@@ -3004,6 +3055,7 @@ class Computer(ComputerFields):
         self._t = transport
         self._data = dict(data)
         self._note_clone_answer(data)
+        self._note_secrets()
         self._operation_id = operation_id_of(data)
         #: Whether this client's API key expires, once ``GET whoami`` has said.
         self._key_expiry: bool | None = None
@@ -3026,6 +3078,8 @@ class Computer(ComputerFields):
         self._data = _api.computer_record(
             self._t.json_object("GET", path, timeout_cap=timeout_cap), "GET", path
         )
+        self._bindings_read = self._bindings_read or bool(self._data.get("secrets"))
+        self._note_secrets()
         return self
 
     def _refresh_after(self, action: str) -> Computer:
@@ -3067,6 +3121,7 @@ class Computer(ComputerFields):
         self._operation_id = operation_id_of(data)
         if _api.names_a_computer(data):
             self._data = data
+            self._note_secrets()
             return self
         return self._refresh_after(action)
 
@@ -3104,6 +3159,7 @@ class Computer(ComputerFields):
             params=_api.start_params(resume_only),
             headers=_api.idempotency_headers(idempotency_key),
         )
+        self._start_sent(resp)
         self._operation_id = answered_operation_id(resp)
         return self._refresh_after("start")
 
@@ -3233,6 +3289,7 @@ class Computer(ComputerFields):
             _api.computer_action(self.id, "restart"),
             headers=_api.idempotency_headers(idempotency_key),
         )
+        self._start_sent(resp)
         self._operation_id = answered_operation_id(resp)
         return self._refresh_after("restart")
 
@@ -3319,6 +3376,7 @@ class Computer(ComputerFields):
         response = self._t.request("PUT", _api.computer_action(computer_id, "workspace"), json=body)
         data = _api.workspace_move_record(response, computer_id, body["workspace_id"])
         self._data = data
+        self._note_secrets()
         self._operation_id = None
         return self
 
@@ -4277,7 +4335,11 @@ class Computer(ComputerFields):
             # each so the two answers cannot drift.
             if self.status == "running":
                 return self
-            failure = self._macos_boot_failure(booting) or self._not_starting()
+            failure = (
+                self._delivery_failure()
+                or self._macos_boot_failure(booting)
+                or self._not_starting()
+            )
             if failure is not None:
                 raise failure
             booting = self._macos_booting()
@@ -4395,7 +4457,11 @@ class Computer(ComputerFields):
                     # worth making.
                     delay = max(delay, _poll_delay(inner, poll))
                 else:
-                    failure = self._macos_boot_failure(booting) or self._guest_wait_failure()
+                    failure = (
+                        self._delivery_failure()
+                        or self._macos_boot_failure(booting)
+                        or self._guest_wait_failure()
+                    )
                     if failure is not None:
                         raise failure
                     booting = self._macos_booting()
