@@ -99,7 +99,6 @@ def _reworded(doc: str | None, old: str, new: str) -> str:
 
 from ._computer import (
     _agent_route_error,
-    _DeliveryWatch,
     _model_key_headers,
     _poll_delay,
     _ride_out,
@@ -635,7 +634,6 @@ class AsyncComputers:
             # failed delivery on it is this one's. On a replay it is news only
             # where this launch saw the boot it ended.
             fresh = not (replayed or read_afresh)
-            delivery = _DeliveryWatch(computer, fresh=fresh)
             # Later reads can leave a binding out that an earlier one named.
             bound = bool(secrets) or ((fresh or read_afresh) and bool(computer.raw.get("secrets")))
             # A macOS create without secrets answers ``stopped`` only when its start
@@ -662,9 +660,10 @@ class AsyncComputers:
                     half = computer._half_removed()
                     if half is not None:
                         raise half
-                    undelivered = delivery.failure(computer)
-                    if undelivered is not None and (fresh or booting):
-                        raise undelivered
+                    if fresh or booting:
+                        undelivered = computer._delivery_failure()
+                        if undelivered is not None:
+                            raise undelivered
                     status = computer.raw.get("status")
                     if isinstance(status, str) and status in ("running", "stopped", "suspended"):
                         break

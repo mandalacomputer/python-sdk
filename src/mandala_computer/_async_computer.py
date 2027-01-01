@@ -72,7 +72,6 @@ from ._computer import (
     _clipboard_text,
     _continues,
     _cursor,
-    _DeliveryWatch,
     _desktop_delay,
     _desktop_not_yet,
     _desktop_timeout,
@@ -212,6 +211,7 @@ class AsyncComputer(ComputerFields):
         self._t = transport
         self._data = dict(data)
         self._note_clone_answer(data)
+        self._note_secrets()
         self._operation_id = operation_id_of(data)
         #: Whether this client's API key expires, once ``GET whoami`` has said.
         self._key_expiry: bool | None = None
@@ -235,6 +235,7 @@ class AsyncComputer(ComputerFields):
             await self._t.json_object("GET", path, timeout_cap=timeout_cap), "GET", path
         )
         self._bindings_read = self._bindings_read or bool(self._data.get("secrets"))
+        self._note_secrets()
         return self
 
     async def _refresh_after(self, action: str) -> AsyncComputer:
@@ -278,6 +279,7 @@ class AsyncComputer(ComputerFields):
         self._operation_id = operation_id_of(data)
         if _api.names_a_computer(data):
             self._data = data
+            self._note_secrets()
             return self
         return await self._refresh_after(action)
 
@@ -312,7 +314,7 @@ class AsyncComputer(ComputerFields):
         going on: read the computer before sending another start.
         """
         # Before the request: the read that follows it may already show it failed.
-        self._delivery = _DeliveryWatch(self)
+        self._old_error = self._error_read
         resp = await self._t.request(
             "POST",
             _api.computer_action(self.id, "start"),
@@ -446,7 +448,7 @@ class AsyncComputer(ComputerFields):
         checks for them itself.
         """
         # Before the request: the read that follows it may already show it failed.
-        self._delivery = _DeliveryWatch(self)
+        self._old_error = self._error_read
         resp = await self._t.request(
             "POST",
             _api.computer_action(self.id, "restart"),
@@ -544,6 +546,7 @@ class AsyncComputer(ComputerFields):
         )
         data = _api.workspace_move_record(response, computer_id, body["workspace_id"])
         self._data = data
+        self._note_secrets()
         self._operation_id = None
         return self
 
@@ -1415,7 +1418,6 @@ class AsyncComputer(ComputerFields):
         # See Computer.wait_until_running.
         observed = False
         booting = False
-        delivery = self._delivery or _DeliveryWatch(self)
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -1453,7 +1455,9 @@ class AsyncComputer(ComputerFields):
             if self.status == "running":
                 return self
             failure = (
-                delivery.failure(self) or self._macos_boot_failure(booting) or self._not_starting()
+                self._delivery_failure()
+                or self._macos_boot_failure(booting)
+                or self._not_starting()
             )
             if failure is not None:
                 raise failure
@@ -1509,7 +1513,6 @@ class AsyncComputer(ComputerFields):
         check_wait_args(timeout, poll)
         deadline = time.monotonic() + timeout
         booting = False
-        delivery = self._delivery or _DeliveryWatch(self)
         while True:
             # The caller's interval, unless a failure below asks for longer.
             delay = poll
@@ -1559,7 +1562,7 @@ class AsyncComputer(ComputerFields):
                     delay = max(delay, _poll_delay(inner, poll))
                 else:
                     failure = (
-                        delivery.failure(self)
+                        self._delivery_failure()
                         or self._macos_boot_failure(booting)
                         or self._guest_wait_failure()
                     )

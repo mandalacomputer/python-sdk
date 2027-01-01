@@ -538,3 +538,51 @@ def test_a_binding_the_read_after_a_resent_create_named_is_waited_for(
     platform = ResentByOperation(named, quiet, quiet, {**named, "secrets_delivering": False})
     wait(kind, platform, "launch", timeout=60, idempotency_key="k")
     assert platform.calls.count("GET /vm-1") == 4
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+@pytest.mark.parametrize("call", ["wait_until_running", "wait_for_guest"])
+def test_a_boot_only_the_read_after_a_start_saw_makes_the_same_error_new(
+    kind: str, call: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    Clock(monkeypatch)
+    platform = Delivery({"status": "building", "secrets": [SECRET]}, FAILED)
+    with pytest.raises(mc.MandalaError, match=f"secrets were not delivered: {WHY}"):
+        after_a_start(kind, platform, FAILED, call)
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+@pytest.mark.parametrize("call", ["wait_until_running", "wait_for_guest"])
+def test_a_failure_already_on_the_handle_is_reported_when_no_start_was_sent(
+    kind: str, call: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = Clock(monkeypatch)
+    platform = Delivery(FAILED)
+    transport = httpx.MockTransport(platform.handle)
+
+    def sync() -> None:
+        with mc.Client("com_t", http_client=httpx.Client(transport=transport)) as client:
+            getattr(client.computers.get("vm-1"), call)(timeout=60)
+
+    async def go() -> None:
+        http = httpx.AsyncClient(transport=transport)
+        async with mc.AsyncClient("com_t", http_client=http) as client:
+            await getattr(await client.computers.get("vm-1"), call)(timeout=60)
+
+    with pytest.raises(mc.MandalaError, match=f"secrets were not delivered: {WHY}"):
+        sync() if kind == "sync" else asyncio.run(go())
+    assert clock.now < 1010
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+def test_a_resent_launch_remembers_an_old_error_past_a_read_without_it(
+    kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    Clock(monkeypatch)
+    first = {**FAILED, "secrets_generation": 1}
+    booting = {"status": "building", "secrets": [SECRET], "secrets_generation": 2}
+    landed = {**booting, "status": "running", "secrets_delivering": False}
+    platform = ResentByOperation(first, {"status": "stopped"}, first, first, booting, landed)
+    wait(kind, platform, "launch", timeout=60, idempotency_key="k")
+    assert platform.calls.count("POST /vm-1/start") == 1
+    assert platform.status == "running"
