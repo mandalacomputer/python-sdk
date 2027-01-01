@@ -1720,6 +1720,42 @@ def _ride_out(err: MandalaError, deadline: float, poll: float) -> float:
     return min(_poll_delay(err, poll), remaining) if remaining > 0 else 0.0
 
 
+class _DeliveryWatch:
+    """Tells a start that failed on its secrets from one that failed before it.
+
+    The platform keeps ``secrets_error`` until the next delivering start, and
+    the sentence is a fixed one. So one that was there when the watch began is
+    news only once something says another start was made since: a read without
+    it, a computer that was booting or running, or a later
+    ``secrets_generation``. With ``fresh`` there was no earlier start.
+    """
+
+    def __init__(self, computer: ComputerFields, *, fresh: bool = False) -> None:
+        self._old = None if fresh else computer.secrets_error
+        self._generation = None if fresh else computer.secrets_generation
+
+    def failure(self, computer: ComputerFields) -> MandalaError | None:
+        """The error for the record just read, if it shows such a start."""
+        why, generation = computer.secrets_error, computer.secrets_generation
+        later = (
+            generation is not None
+            and self._generation is not None
+            and generation > self._generation
+        )
+        if generation is not None:
+            self._generation = generation
+        # A record served without its host's answer leaves the whole group out,
+        # so an error missing from one that names no bindings says nothing.
+        cleared = why is None and computer._data.get("secrets") is not None
+        if later or cleared or computer.status == "running" or computer._macos_booting():
+            self._old = None
+        if why is None or why == self._old or computer.status != "stopped":
+            return None
+        if computer.secrets_delivering is True or computer._start_admitted():
+            return None
+        return computer._secrets_undelivered()
+
+
 class ComputerFields:
     """Read-only accessors over a computer payload.
 
@@ -1742,6 +1778,9 @@ class ComputerFields:
     # answers an acknowledgement is followed by a refresh that replaces
     # ``_data``.
     _operation_id: str | None = None
+    # Whether any read through this handle named a bound secret. A later one can
+    # leave the bindings out, and ``launch()`` has to wait for them all the same.
+    _bindings_read: bool = False
     #: How the last PATCH went — when, by which clocks, and whether its answer
     #: was the stored one of an earlier call — for judging a time it answered.
     _patch_exchange: _api.Exchange | None = None
@@ -1984,21 +2023,6 @@ class ComputerFields:
             f"{self.id}'s secrets were not delivered: {self.secrets_error}. The platform "
             "stopped it; call start() to try again"
         )
-
-    def _delivery_failure(self, before: str | None) -> MandalaError | None:
-        """The error for a start that failed on its secrets since ``before``.
-
-        ``before`` is :attr:`secrets_error` as of the caller's previous read.
-        The platform keeps the sentence until the next delivering start, so one
-        that was there already may be about an earlier start, and says nothing
-        of one the caller has just sent.
-        """
-        why = self.secrets_error
-        if why is None or why == before or self.status != "stopped":
-            return None
-        if self.secrets_delivering is True or self._start_admitted():
-            return None
-        return self._secrets_undelivered()
 
     def _secrets_state(
         self, expect_secrets: bool = False, start_failed: str = ""
@@ -3045,6 +3069,7 @@ class Computer(ComputerFields):
         self._data = _api.computer_record(
             self._t.json_object("GET", path, timeout_cap=timeout_cap), "GET", path
         )
+        self._bindings_read = self._bindings_read or bool(self._data.get("secrets"))
         return self
 
     def _refresh_after(self, action: str) -> Computer:
@@ -4258,7 +4283,7 @@ class Computer(ComputerFields):
         # is the honest answer there: nothing was learned.
         observed = False
         booting = False
-        told = self.secrets_error
+        delivery = _DeliveryWatch(self)
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -4298,13 +4323,11 @@ class Computer(ComputerFields):
             if self.status == "running":
                 return self
             failure = (
-                self._delivery_failure(told)
-                or self._macos_boot_failure(booting)
-                or self._not_starting()
+                delivery.failure(self) or self._macos_boot_failure(booting) or self._not_starting()
             )
             if failure is not None:
                 raise failure
-            booting, told = self._macos_booting(), self.secrets_error
+            booting = self._macos_booting()
             remaining = deadline - time.monotonic()
             # Back to the top, which turns a spent budget into this wait's
             # timeout — reported against the state just read rather than a
@@ -4354,7 +4377,7 @@ class Computer(ComputerFields):
         check_wait_args(timeout, poll)
         deadline = time.monotonic() + timeout
         booting = False
-        told = self.secrets_error
+        delivery = _DeliveryWatch(self)
         while True:
             # The caller's interval, unless a failure below asks for longer.
             delay = poll
@@ -4421,13 +4444,13 @@ class Computer(ComputerFields):
                     delay = max(delay, _poll_delay(inner, poll))
                 else:
                     failure = (
-                        self._delivery_failure(told)
+                        delivery.failure(self)
                         or self._macos_boot_failure(booting)
                         or self._guest_wait_failure()
                     )
                     if failure is not None:
                         raise failure
-                    booting, told = self._macos_booting(), self.secrets_error
+                    booting = self._macos_booting()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError(f"{self.id} guest did not respond within {timeout:g}s")

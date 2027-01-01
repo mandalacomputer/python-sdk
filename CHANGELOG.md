@@ -17,9 +17,9 @@ This is the summary you read to decide whether to upgrade.
   only a failed boot, or wait for the whole `timeout` and raise `TimeoutError`.
   A `secrets_error` left from before a start you have just sent is not taken
   for that start's.
-- `launch()` (sync and async) waits for secrets that only the create's own
-  answer named. It used to return without that wait when later reads left the
-  bindings out.
+- `launch()` (sync and async) waits for secrets that the create's answer or any
+  read since named. It used to return without that wait when the last read before
+  it left the bindings out.
 - The docs of `create()` say that a macOS computer with secrets can answer
   `stopped` while its boot is beginning, and the docs of
   `MandalaError.idempotency_key` name every error that carries one.

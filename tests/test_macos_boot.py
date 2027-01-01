@@ -462,3 +462,41 @@ def test_a_binding_only_the_create_answer_named_is_waited_for(
     platform = Delivery(quiet, quiet, landed, answer={"status": "building", "secrets": [SECRET]})
     wait(kind, platform, "launch", timeout=60)
     assert platform.calls.count("GET /vm-1") == 3  # the last one found them landed
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+@pytest.mark.parametrize("call", ["wait_until_running", "wait_for_guest"])
+def test_a_read_that_leaves_the_secrets_out_does_not_make_an_old_error_new(
+    kind: str, call: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    Clock(monkeypatch)
+    booting = {"status": "building", "secrets": [SECRET]}
+    running = {**booting, "status": "running"}
+    platform = Delivery(FAILED, {"status": "stopped"}, FAILED, booting, running)
+    after_a_start(kind, platform, FAILED, call)
+    assert platform.status == "running"
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+def test_a_later_generation_makes_the_same_error_new(
+    kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No read saw the boot between the two failures."""
+    Clock(monkeypatch)
+    first, second = ({**FAILED, "secrets_generation": n} for n in (1, 2))
+    platform = Delivery(first, first, second)
+    with pytest.raises(mc.MandalaError, match=f"secrets were not delivered: {WHY}"):
+        after_a_start(kind, platform, first, "wait_until_running")
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+def test_a_binding_an_early_read_named_is_waited_for(
+    kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    Clock(monkeypatch)
+    quiet = {"status": "running"}
+    named = {**quiet, "secrets": [SECRET], "secrets_delivering": True}
+    landed = {**named, "secrets_delivering": False}
+    platform = Delivery(named, quiet, quiet, landed, answer={"status": "building"})
+    wait(kind, platform, "launch", timeout=60)
+    assert platform.calls.count("GET /vm-1") == 4

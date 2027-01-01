@@ -21,6 +21,7 @@ from ._client import SNAPSHOT_DELETE_TIMEOUT, SNAPSHOT_POLL, Transport, build_st
 from ._computer import (
     Computer,
     _agent_route_error,
+    _DeliveryWatch,
     _model_key_headers,
     _poll_delay,
     _ride_out,
@@ -671,8 +672,8 @@ class Computers:
             # failed delivery on it is this one's. On a replay it is news only
             # where this launch saw the boot it ended.
             fresh = not (replayed or read_afresh)
-            told = None if fresh else computer.secrets_error
-            # Later reads can leave a binding out that the create's answer named.
+            delivery = _DeliveryWatch(computer, fresh=fresh)
+            # Later reads can leave a binding out that an earlier one named.
             bound = bool(secrets) or (fresh and bool(computer.raw.get("secrets")))
             # A macOS create without secrets answers ``stopped`` only when its start
             # was refused, and nothing else will start it. One with secrets says so
@@ -699,15 +700,13 @@ class Computers:
                     half = computer._half_removed()
                     if half is not None:
                         raise half
-                    if fresh or booting:
-                        undelivered = computer._delivery_failure(told)
-                        if undelivered is not None:
-                            raise undelivered
+                    undelivered = delivery.failure(computer)
+                    if undelivered is not None and (fresh or booting):
+                        raise undelivered
                     status = computer.raw.get("status")
                     if isinstance(status, str) and status in ("running", "stopped", "suspended"):
                         break
                     booting = booting or computer._macos_booting()
-                    told = computer.secrets_error
                 if delay > 0:
                     time.sleep(min(delay, remaining()))
                 try:
@@ -770,7 +769,7 @@ class Computers:
             # A bound computer's guest answers seconds before its secrets land,
             # and a command run in between sees them unset. Asked of the record
             # as well as the arguments, so a binding it reports is waited on too.
-            if bound or computer.raw.get("secrets"):
+            if bound or computer._bindings_read:
                 # Told they are bound, so a read that leaves them out is not
                 # taken for "nothing bound" and returned on before they arrived.
                 computer.wait_for_secrets(timeout=remaining(), poll=poll, expect_secrets=True)

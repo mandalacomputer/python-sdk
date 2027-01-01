@@ -72,6 +72,7 @@ from ._computer import (
     _clipboard_text,
     _continues,
     _cursor,
+    _DeliveryWatch,
     _desktop_delay,
     _desktop_not_yet,
     _desktop_timeout,
@@ -233,6 +234,7 @@ class AsyncComputer(ComputerFields):
         self._data = _api.computer_record(
             await self._t.json_object("GET", path, timeout_cap=timeout_cap), "GET", path
         )
+        self._bindings_read = self._bindings_read or bool(self._data.get("secrets"))
         return self
 
     async def _refresh_after(self, action: str) -> AsyncComputer:
@@ -1409,7 +1411,7 @@ class AsyncComputer(ComputerFields):
         # See Computer.wait_until_running.
         observed = False
         booting = False
-        told = self.secrets_error
+        delivery = _DeliveryWatch(self)
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -1447,13 +1449,11 @@ class AsyncComputer(ComputerFields):
             if self.status == "running":
                 return self
             failure = (
-                self._delivery_failure(told)
-                or self._macos_boot_failure(booting)
-                or self._not_starting()
+                delivery.failure(self) or self._macos_boot_failure(booting) or self._not_starting()
             )
             if failure is not None:
                 raise failure
-            booting, told = self._macos_booting(), self.secrets_error
+            booting = self._macos_booting()
             remaining = deadline - time.monotonic()
             # Back to the top, which turns a spent budget into this wait's
             # timeout — reported against the state just read rather than a
@@ -1505,7 +1505,7 @@ class AsyncComputer(ComputerFields):
         check_wait_args(timeout, poll)
         deadline = time.monotonic() + timeout
         booting = False
-        told = self.secrets_error
+        delivery = _DeliveryWatch(self)
         while True:
             # The caller's interval, unless a failure below asks for longer.
             delay = poll
@@ -1555,13 +1555,13 @@ class AsyncComputer(ComputerFields):
                     delay = max(delay, _poll_delay(inner, poll))
                 else:
                     failure = (
-                        self._delivery_failure(told)
+                        delivery.failure(self)
                         or self._macos_boot_failure(booting)
                         or self._guest_wait_failure()
                     )
                     if failure is not None:
                         raise failure
-                    booting, told = self._macos_booting(), self.secrets_error
+                    booting = self._macos_booting()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError(f"{self.id} guest did not respond within {timeout:g}s")
