@@ -9,6 +9,8 @@ This is the summary you read to decide whether to upgrade.
 
 ## [Unreleased]
 
+## [0.38.1] - 2027-01-02
+
 ### Fixed
 
 - `launch()`, `wait_until_running()` and `wait_for_guest()` (sync and async)
@@ -2911,7 +2913,8 @@ No effect on the published surface, listed because it is most of the window.
 - Surface inventory parsing hardened in the same direction, before the scanner
   was retired.
 
-[Unreleased]: https://github.com/mandalacomputer/python-sdk/compare/v0.38.0...HEAD
+[Unreleased]: https://github.com/mandalacomputer/python-sdk/compare/v0.38.1...HEAD
+[0.38.1]: https://github.com/mandalacomputer/python-sdk/compare/v0.38.0...v0.38.1
 [0.38.0]: https://github.com/mandalacomputer/python-sdk/compare/v0.37.0...v0.38.0
 [0.37.0]: https://github.com/mandalacomputer/python-sdk/compare/v0.36.2...v0.37.0
 [0.36.2]: https://github.com/mandalacomputer/python-sdk/compare/v0.36.1...v0.36.2
